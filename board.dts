@@ -23,6 +23,23 @@
 		type = "soft";
 	};
 
+	// The keys, for the feature "buttons-pmic" (not listed yet: nothing has run on the phone). From the
+	// mainline tree: the PM8994's power-on block (slave 0, address 0x800: power on KPDPWR_N, volume
+	// down on RESIN_N) and the PM8994's GPIO 2 (VOL_UP_N, the gpio-keys' volume up).
+	buttons {
+		pon = <0x008>;                  // pon@800 of the PM8994 (slave 0)
+		pon-name = "the PM8994's power-on block";
+		volume-up = <0x089>;            // GPIO2 of the PM8994 (slave 0): 0x88 + 2 - 1
+		volume-up-name = "GPIO2 of the PM8994";
+	};
+
+	// The PMIC's real-time clock (not read yet): rtc@6000 of the PM8994 (slave 0), a count of seconds
+	// that runs on while the phone is off; nothing is ever written to it.
+	rtc {
+		peripheral = <0x060>;
+		name = "the PM8994's RTC";
+	};
+
 	// How darwin/tools/boot26.py starts this phone (--board natrium).
 	boot {
 		fastboot-product = "natrium";   // what `fastboot getvar product` answers (check on the phone)

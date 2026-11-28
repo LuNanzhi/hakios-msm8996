@@ -52,3 +52,5 @@ branch alone: the loader's board support (`loader { }`, `uefi { }`) is not writt
 - [notes/boot-path.md](notes/boot-path.md) — the boot options for the MSM8996 and what each takes.
 - [notes/values.md](notes/values.md) — where every value comes from, and what is left out on purpose
   (RPMh, EPSS/OSM, the A660 GPU, the DSI 6G backlight).
+- [notes/panel.md](notes/panel.md) — the two panels this phone was fitted with, and what the Sharp
+  TD4722's backlight will need once the DSI 6G controller is driven.

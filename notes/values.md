@@ -46,5 +46,7 @@ Linux's tree is torvalds/linux, `arch/arm64/boot/dts/qcom/`.
 - **`loader { }` / `uefi { }`**: not written until the boot path is decided — see [boot-path.md](boot-path.md).
 - **The panel's DCS values**: not written while the light is `soft`; the vendor's TD4722 node has them
   (`qcom,mdss-dsi-bl-min-level` and friends) when the 6G DSI is driven.
-- **Buttons / RTC / battery**: the data is there to list `buttons-pmic` and write `rtc { }` (a PM8994: PON at
-  slave 0, address 0x800; volume up on its GPIO 2; `rtc@6000`); they stay unlisted until seen on the phone.
+- **Buttons / RTC**: the PM8994's power-on block (slave 0, `pon@800`: power on KPDPWR_N, volume down on
+  RESIN_N — the gen-1 block the keys' driver reads), volume up on the PM8994's GPIO 2, and the PM8994's
+  `rtc@6000`: all three are written in `board.dts`, but the feature `buttons-pmic` stays unlisted (and the
+  clock unread) until seen on the phone.
