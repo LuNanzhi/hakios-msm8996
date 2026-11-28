@@ -54,3 +54,5 @@ branch alone: the loader's board support (`loader { }`, `uefi { }`) is not writt
   (RPMh, EPSS/OSM, the A660 GPU, the DSI 6G backlight).
 - [notes/panel.md](notes/panel.md) — the two panels this phone was fitted with, and what the Sharp
   TD4722's backlight will need once the DSI 6G controller is driven.
+- [notes/firmware.md](notes/firmware.md) — the vendor firmware, and `pull-firmware.sh` to take it off the
+  phone (none of it is needed for a first boot, and none of it is committed).
