@@ -32,6 +32,8 @@ jobs:
         run: kernel/tools/device.py add --from "$GITHUB_WORKSPACE/phone"
       - name: Every board and SoC file the kernel would be built with
         run: kernel/tools/boards.py check
+      - name: The tools' own tests (the branch carries core-mpidrs support for this SoC)
+        run: python3 kernel/workbench/boards_test.py
       - name: What the phone can turn on next
         run: |
           for package in $(kernel/tools/device.py list | awk '/\[from / { print $1 }'); do
