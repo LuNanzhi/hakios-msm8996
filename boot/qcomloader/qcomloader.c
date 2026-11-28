@@ -660,14 +660,23 @@ void qcomloader_main(uint64_t dtb)
 
 				{
 					typedef void (*entry_fn)(uint64_t);
-					uint64_t p;
+					uint64_t p, sctlr;
 
-					/* Write everything we loaded back to RAM (dirty cache lines are not in
-					 * memory for XNU's start.s to read), then switch the caches and the MMU
-					 * off, exactly as the UEFI loader's jump_to_kernel does. */
-					__asm__ volatile("dsb sy" ::: "memory");
-					for (p = phys_base; p < kern_hi; p += 64) {
-						__asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+					/* aboot hands over with the MMU and the data cache off (qcomloader's own
+					 * ramoops log surviving the watchdog proves the stores went to DRAM, not
+					 * to a cache). On ARMv8 the dc/ic maintenance instructions are UNDEFINED
+					 * with the caches off, so clean/invalidate only when they are on -- the
+					 * UEFI loader's jump_to_kernel gets away with it because UEFI leaves them
+					 * on. Then switch the caches and the MMU off for XNU's start.s. */
+					__asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
+					if (sctlr & 0x4) {      /* C: data cache on */
+						__asm__ volatile("dsb sy" ::: "memory");
+						for (p = phys_base; p < kern_hi; p += 64) {
+							__asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+						}
+					}
+					if (sctlr & 0x1000) {   /* I: instruction cache on */
+						__asm__ volatile("ic iallu" ::: "memory");
 					}
 					__asm__ volatile("dsb sy\nisb" ::: "memory");
 					__asm__ volatile(
@@ -677,7 +686,6 @@ void qcomloader_main(uint64_t dtb)
 						"bic x2, x2, #0x1000\n" /* I: instruction cache off */
 						"msr sctlr_el1, x2\n"
 						"isb\n"
-						"ic iallu\n"
 						"dsb sy\n"
 						"isb\n");
 					((entry_fn)(uintptr_t)(entry_va + slide))(ba_pa);
