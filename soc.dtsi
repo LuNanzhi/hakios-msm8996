@@ -1,0 +1,63 @@
+/dts-v1/;
+
+// Qualcomm Snapdragon 821 (MSM8996Pro). What every board with this SoC shares: where its blocks are.
+// Sources: Linux's msm8996.dtsi and msm8996pro.dtsi (torvalds/linux, arch/arm64/boot/dts/qcom/), and the
+// clock drivers mmcc-msm8996.c and gcc-msm8996.c of the same tree, which hold the offsets a tree never has.
+/ {
+	name = "msm8996";
+	description = "Qualcomm Snapdragon 821 (MSM8996Pro)";
+
+	// The clocks the display block's registers need before they can be read: for a "dcs" backlight and
+	// the feature "display-scan". msm8996 has no dispcc: the display's clocks live in the MMCC, so the
+	// MMCC's address and offsets go in the dispcc keys.
+	clocks {
+		gcc = <0x00300000>;             // clock-controller@300000 (qcom,gcc-msm8996)
+		gcc-disp-ahb-cbcr = <0x9008>;   // gcc_mmss_noc_cfg_ahb_clk: msm8996 has no gcc_disp_ahb_clk; this is
+		                                // the GCC clock on the display block's path (its .halt_reg)
+		dispcc = <0x008c0000>;          // the MMCC (clock-controller@8c0000, qcom,mmcc-msm8996)
+		dispcc-mdss-gdscr = <0x2304>;   // mmss_mdss_core_gdsc: the display block's power switch
+		dispcc-mdss-ahb-cbcr = <0x2308>; // mmss_mdss_ahb_clk
+		dispcc-mdss-pclk0-cbcr = <0x2314>; // mmss_mdss_pclk0_clk  } optional: only looked at, by display_probe=1
+		dispcc-mdss-mdp-cbcr = <0x231c>; // mmss_mdss_mdp_clk    }
+	};
+
+	display {
+		dsi0 = <0x00994000>;            // mdss_dsi0, reg "dsi_ctrl": a DSI 6G controller (qcom,msm8996-dsi-ctrl),
+		                                // one generation before the 2.2 the backlight driver knows
+	};
+
+	// The SoC's own pins (TLMM, pinctrl@1010000): 150 GPIOs, GPIO n's registers are 0x1000 n further.
+	pins {
+		tlmm = <0x01010000>;
+	};
+
+	// The PMIC arbiter (spmi@400f000, qcom,spmi-pmic-arb, version 5), by its reg-names.
+	spmi {
+		core = <0x0400f000>;            // "core"
+		cnfg = <0x0400a000>;            // "cnfg"
+		observer = <0x04c00000>;        // "obsrvr": reads
+		channels = <0x04400000>;        // "chnls": writes
+		ee = <0>;                       // qcom,ee
+	};
+
+	// Temperature: the two TSENS version 2 controllers, their readings' blocks ("tsens_tm_physical").
+	thermal {
+		tsens = <0x004a9000 0x004ad000>; // tsens0 (13 sensors) and tsens1 (8)
+	};
+
+	// What the loader (arch/arm64/boot/) tells the kernel of the machine, for boards with a loader { } section.
+	platform {
+		io-base = <0x00400000>;         // one window over the SoC's peripherals; never 0
+		io-size = <0x3fc00000>;
+		ufs = <0x00624000>;             // ufshc@624000, reg "ufs_mem": a JEDEC UFS 2.0 host
+		gic-dist = <0x09bc0000>;        // interrupt-controller@9bc0000 (arm,gic-v3): reg, first entry
+		gic-redist = <0x09c00000>;      // ... second entry
+		gic-redist-size = <0x100000>;
+		gic-redist-stride = <0x40000>;  // as the tree's redistributor-stride says
+		cores = <4>;                    // 4 x Kryo: two clusters of two
+		core-shift = <8>;               // MPIDR's second affinity field is the cluster
+		core-mpidrs = <0x0 0x1 0x100 0x101>; // each core's MPIDR (cpu@0, cpu@1, cpu@100, cpu@101): two cores
+		                                // map to one core number, so the loader enumerates from this list
+		psci = "smc";                   // arm,psci-1.0
+	};
+};

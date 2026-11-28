@@ -1,0 +1,32 @@
+/dts-v1/;
+
+// Xiaomi Mi 5s Plus (natrium). Started by tools/boards.py new from the phone's mainline device tree
+// (msm8996pro-xiaomi-natrium.dts and its includes); every value is to be checked against the device
+// before it is relied on (Documentation/porting.md).
+/ {
+	name = "natrium";                       // what the loader puts in /chosen/darwin-board
+	description = "Xiaomi Mi 5s Plus (natrium)";
+	soc = "msm8996";
+
+	// Nothing yet: a feature is listed once its driver has been seen to work on this board
+	// (Documentation/porting.md goes through them in the order to try). The chip's generation is one
+	// before the drivers' reference: of the common Snapdragon drivers, the ones whose blocks this SoC
+	// has in a kind they know are the temperature (TSENS v2), the keys (PMIC arbiter v5, a PM8994's
+	// power-on block), the PMIC's clock and the storage (UFS 2.0). RPMh (the memory vote) and the
+	// EPSS/OSM cores' frequency block do not exist on it; its Adreno 530 is not of the A660 family.
+	features = <>;
+
+	// The panel's light. The panel is a Sharp TD4722 (command-mode DSI; some units have a JDI r63452
+	// instead): its DCS 0x51 can wait until the DSI 6G controller is spoken to (one generation before
+	// the 2.2 the driver knows), so for now the picture is darkened in software.
+	backlight {
+		type = "soft";
+	};
+
+	// How darwin/tools/boot26.py starts this phone (--board natrium).
+	boot {
+		fastboot-product = "natrium";   // what `fastboot getvar product` answers (check on the phone)
+		cpus = <4>;                     // all four Kryo cores
+		bootargs = "loader_return_after=0"; // a plain run: back to the loader, and a reboot gives Android back
+	};
+};
