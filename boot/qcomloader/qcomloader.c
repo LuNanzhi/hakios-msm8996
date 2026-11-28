@@ -49,24 +49,27 @@ struct boot_args {
 	uint64_t memSizeActual;
 };
 
-/* ---- bare-metal string/memory helpers (no libc) ---- */
-static void mem_set(void *d, int c, uint32_t n)
+/* ---- bare-metal string/memory helpers (no libc; the compiler may lower its own copies and
+ * fills to memcpy/memset, so those names are defined here) ---- */
+void *memcpy(void *dest, const void *src, unsigned long n)
 {
-	volatile uint8_t *p = (volatile uint8_t *)d;
+	volatile uint8_t *d = (volatile uint8_t *)dest;
+	const uint8_t *s = (const uint8_t *)src;
 
 	while (n--) {
-		*p++ = (uint8_t)c;
+		*d++ = *s++;
 	}
+	return dest;
 }
 
-static void mem_copy(void *d, const void *s, uint32_t n)
+void *memset(void *dest, int c, unsigned long n)
 {
-	volatile uint8_t *dp = (volatile uint8_t *)d;
-	const uint8_t *sp = (const uint8_t *)s;
+	volatile uint8_t *d = (volatile uint8_t *)dest;
 
 	while (n--) {
-		*dp++ = *sp++;
+		*d++ = (uint8_t)c;
 	}
+	return dest;
 }
 
 static uint32_t str_len(const char *s)
@@ -182,11 +185,11 @@ static void dt_prop(struct dt_writer *w, const char *name, const void *data, uin
 	if (!dt_room(w, 36 + (((uint64_t)len + 3) & ~3ULL))) {
 		return;
 	}
-	mem_set(w->cur, 0, 32);
-	mem_copy(w->cur, name, str_len(name));
+	memset(w->cur, 0, 32);
+	memcpy(w->cur, name, str_len(name));
 	*(uint32_t *)(w->cur + 32) = len;
-	mem_set(w->cur + 36, 0, (len + 3) & ~3u);
-	mem_copy(w->cur + 36, data, len);
+	memset(w->cur + 36, 0, (len + 3) & ~3u);
+	memcpy(w->cur + 36, data, len);
 	w->cur += 36 + ((len + 3) & ~3u);
 	w->counts[w->depth - 1][0]++;
 }
@@ -211,8 +214,8 @@ static void dt_prop_padded(struct dt_writer *w, const char *name, const char *va
 {
 	uint8_t field[64];
 
-	mem_set(field, 0, sizeof(field));
-	mem_copy(field, value, str_len(value));
+	memset(field, 0, sizeof(field));
+	memcpy(field, value, str_len(value));
 	dt_prop(w, name, field, size);
 }
 
@@ -226,7 +229,7 @@ static void dt_begin(struct dt_writer *w, const char *name)
 		return;
 	}
 	w->counts[w->depth++] = (uint32_t *)w->cur;
-	mem_set(w->cur, 0, 8);
+	memset(w->cur, 0, 8);
 	w->cur += 8;
 	dt_prop_str(w, "name", name);
 }
