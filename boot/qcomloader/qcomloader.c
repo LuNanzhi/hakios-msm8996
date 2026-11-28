@@ -540,6 +540,15 @@ void qcomloader_main(uint64_t dtb)
 						if (sg->vmsize != 0) {
 							uint64_t pa = sg->vmaddr + slide;
 
+							plog_puts("seg ");
+							plog_hex(sg->vmaddr, 10);
+							plog_puts(" -> ");
+							plog_hex(pa, 10);
+							plog_puts(" m ");
+							plog_dec(sg->vmsize);
+							plog_puts(" f ");
+							plog_dec(sg->filesize);
+							plog_putc('\n');
 							memset((void *)(uintptr_t)pa, 0, (uint32_t)sg->vmsize);
 							memcpy((void *)(uintptr_t)pa, kernel + sg->fileoff, (uint32_t)sg->filesize);
 							if (pa + sg->vmsize > kern_hi) {
@@ -557,6 +566,11 @@ void qcomloader_main(uint64_t dtb)
 					int found = 0;
 					uint64_t *q = (uint64_t *)(uintptr_t)phys_base;
 
+					plog_puts("search XNULDRST in ");
+					plog_hex(phys_base, 10);
+					plog_puts("..");
+					plog_hex(kern_hi, 10);
+					plog_putc('\n');
 					for (; q < (uint64_t *)(uintptr_t)kern_hi; q++) {
 						if (*q == 0x545352444C554E58ULL /* "XNULDRST" */) {
 							q[1] = (uint64_t)(uintptr_t)&qcom_return_stub;
