@@ -26,3 +26,10 @@ jobs:
           exit 1
       - name: Build fbdiag
         run: boot/fbdiag/build.sh
+      - name: Pack the boot image
+        run: boot/fbdiag/make-boot.sh
+      - name: Keep the boot image
+        uses: actions/upload-artifact@v4
+        with:
+          name: fbdiag-boot
+          path: boot/fbdiag/fbdiag-boot.img
