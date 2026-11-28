@@ -63,7 +63,7 @@ jobs:
       - name: Keep the boot images
         uses: actions/upload-artifact@v4
         with:
-          name: qcomloader-payload-boot
+          name: qcomloader-payload-boot-cp${{ inputs.checkpoint }}
           path: |
             phone/boot/qcomloader/qcomloader-boot-c.img
             phone/boot/qcomloader/qcomloader-boot.img
