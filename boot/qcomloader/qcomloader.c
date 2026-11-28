@@ -79,6 +79,12 @@ struct segment_command_64 {
 #define QCOMLOADER_BASE 0x80080000u
 #define PAYLOAD_OFFSET  0x40000u
 
+/* 1: stage D - load the XNU segments and jump to its entry. Off by default: the payload probe
+ * (stage C) is what comes first; the workflow builds this with -DQCOMLOADER_BOOT_XNU=1 when asked. */
+#ifndef QCOMLOADER_BOOT_XNU
+#define QCOMLOADER_BOOT_XNU 0
+#endif
+
 /* ---- bare-metal string/memory helpers (no libc; the compiler may lower its own copies and
  * fills to memcpy/memset, so those names are defined here) ---- */
 void *memcpy(void *dest, const void *src, unsigned long n)
@@ -493,6 +499,95 @@ void qcomloader_main(uint64_t dtb)
 				plog_hex(entry_va, 10);
 				plog_putc('\n');
 			}
+
+#if QCOMLOADER_BOOT_XNU
+			/* --- stage D: load the XNU segments and jump to its entry --- */
+			if (kernel != 0 && kernel_size > sizeof(struct mach_header_64)) {
+				const struct mach_header_64 *mh = (const struct mach_header_64 *)kernel;
+				uint64_t phys_base = 0x93000000ULL;                  /* past the ramoops reserved area */
+				uint64_t win_size = 0x100000000ULL - phys_base;      /* up to the 4 GB line */
+				uint64_t slide = phys_base - 0xFFFFFFF004000000ULL;  /* KERNEL_VIRT_BASE: pa = va + slide */
+				uint64_t at = sizeof(*mh), end = at + mh->sizeofcmds;
+				uint64_t kern_hi = 0, entry_va = 0, dt_pa, ba_pa, top;
+
+				plog_puts("stage D: loading XNU, phys_base=");
+				plog_hex(phys_base, 10);
+				plog_puts(" win=");
+				plog_dec(win_size);
+				plog_putc('\n');
+				for (uint32_t i = 0; i < mh->ncmds && at + sizeof(struct load_command) <= end; i++) {
+					const struct load_command *lc = (const struct load_command *)(kernel + at);
+
+					if (lc->cmdsize < sizeof(*lc)) {
+						break;
+					}
+					if (lc->cmd == LC_SEGMENT_64) {
+						const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+
+						if (sg->vmsize != 0) {
+							uint64_t pa = sg->vmaddr + slide;
+
+							memset((void *)(uintptr_t)pa, 0, (uint32_t)sg->vmsize);
+							memcpy((void *)(uintptr_t)pa, kernel + sg->fileoff, (uint32_t)sg->filesize);
+							if (pa + sg->vmsize > kern_hi) {
+								kern_hi = pa + sg->vmsize;
+							}
+						}
+					} else if (lc->cmd == LC_UNIXTHREAD && lc->cmdsize >= 16 + 33 * 8) {
+						entry_va = ((const uint64_t *)((const uint8_t *)lc + 16))[32];
+					}
+					at += lc->cmdsize;
+				}
+				dt_pa = (kern_hi + 0x4000 - 1) & ~0x3FFFULL;
+				ba_pa = dt_pa + 0x10000;
+				top = ba_pa + 0x4000;
+				plog_puts("xnu: kern_hi=");
+				plog_hex(kern_hi, 10);
+				plog_puts(" dt_pa=");
+				plog_hex(dt_pa, 10);
+				plog_puts(" ba_pa=");
+				plog_hex(ba_pa, 10);
+				plog_puts(" entry_va=");
+				plog_hex(entry_va, 10);
+				plog_putc('\n');
+
+				memcpy((void *)(uintptr_t)dt_pa, dt_buf, dt_len);
+				{
+					struct boot_args *bap = (struct boot_args *)(uintptr_t)ba_pa;
+
+					memset(bap, 0, 0x4000);
+					bap->revision = 2;
+					bap->version = 2;
+					bap->virtBase = 0xFFFFFFF004000000ULL;
+					bap->physBase = phys_base;
+					bap->memSize = win_size;
+					bap->memSizeActual = win_size;
+					bap->topOfKernelData = top;
+					bap->deviceTreeP = dt_pa;
+					bap->deviceTreeLength = dt_len;
+					{
+						const char *xcmd = "debug=0x8 cpus=1 hv_wdt_pet=1";
+
+						for (int i = 0; xcmd[i] && i < BOOT_LINE_LENGTH - 1; i++) {
+							bap->commandLine[i] = xcmd[i];
+						}
+					}
+				}
+				/* a long watchdog: XNU's hv_wdt_pet takes it over once it runs */
+				*(volatile uint32_t *)WDOG_BARK = 0x80000;
+				*(volatile uint32_t *)WDOG_BITE = 0x80000;
+				*(volatile uint32_t *)WDOG_RESET = 1;
+				plog_puts("jumping to ");
+				plog_hex(entry_va + slide, 10);
+				plog_putc('\n');
+
+				{
+					typedef void (*entry_fn)(uint64_t);
+
+					((entry_fn)(uintptr_t)(entry_va + slide))(ba_pa);
+				}
+			}
+#endif
 		}
 	}
 

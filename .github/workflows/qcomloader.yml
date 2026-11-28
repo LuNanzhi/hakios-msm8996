@@ -26,6 +26,10 @@ jobs:
           exit 1
       - name: Build qcomloader
         run: boot/qcomloader/build.sh
+      - name: Build qcomloader with stage D on (compile check)
+        run: EXTRA_CFLAGS=-DQCOMLOADER_BOOT_XNU=1 boot/qcomloader/build.sh
+      - name: Build qcomloader (default, for the image)
+        run: boot/qcomloader/build.sh
       - name: Pack the boot image
         run: boot/qcomloader/make-boot.sh
       - name: Keep the boot image
