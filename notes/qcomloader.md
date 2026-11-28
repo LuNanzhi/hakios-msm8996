@@ -11,7 +11,7 @@ This is what of it is built, and what it proves on the phone.
 | **B1** | the Apple device tree writer (from the UEFI loader's `devicetree.c`) and a minimal tree: the root's identity-shaped properties and `/chosen/darwin-board` | the tree format and writer |
 | **B2** | platform nodes: `cpus` (the boot core, MPIDR timebase/frequency) and `arm-io` with the **GICv3** (dist 0x9bc0000, redist 0x9c00000, stride 0x40000, relative to the 0x400000 io window) | the kernel's hardware description |
 | **C probe** | read the XNUP payload at 0x80080000+0x40000 (header + entries), find the kernel, walk its Mach-O load commands (segments → vm_lo/vm_hi, LC_UNIXTHREAD → entry_va) | the payload format and XNU's image layout |
-| **D** | load the segments at `vmaddr + slide` (slide = phys_base − KERNEL_VIRT_BASE), put the tree and the boot_args, jump `entry_va + slide` with x0 = the boot_args | written and compile-checked (`QCOMLOADER_BOOT_XNU=1`); the jump itself waits for the stage C check |
+| **D** | load the segments at `vmaddr + slide` (slide = phys_base − KERNEL_VIRT_BASE), put the tree and the boot_args, patch XNU's `XNULDRST` slot (return stub, checkpoint, slide), jump `entry_va + slide` with x0 = the boot_args | jumps; XNU returns at the checkpoint (50, past the first kprintf) or on a panic, and the log lands in the ramoops console |
 
 ## Boot facts, measured on the phone (ramoops log)
 
