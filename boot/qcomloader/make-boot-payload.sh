@@ -9,7 +9,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PAYLOAD="$1"
 [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] || { echo "usage: $0 PAYLOAD_FILE (from mkpayload.py)" >&2; exit 1; }
 
-"$HERE/build.sh"
+# build qcomloader.bin only when it is not there: the caller (the workflow) builds it with
+# EXTRA_CFLAGS=-DQCOMLOADER_BOOT_XNU=1 when it wants stage D, and that build must not be replaced
+[ -f "$HERE/qcomloader.bin" ] || "$HERE/build.sh"
 
 # compose: qcomloader.bin, padded to PAYLOAD_OFFSET, then the payload
 python3 - "$HERE/qcomloader.bin" "$PAYLOAD" "$HERE/composed.bin" <<'EOF'
