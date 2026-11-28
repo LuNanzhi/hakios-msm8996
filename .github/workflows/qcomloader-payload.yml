@@ -41,15 +41,22 @@ jobs:
         run: |
           XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \
             kernel/kernel/build.sh -j8
-      - name: Build qcomloader, pack the payload, pack the boot image
+      - name: Build qcomloader (stage C probe), pack the payload and the boot image
         run: |
           phone/boot/qcomloader/build.sh
           python3 kernel/arch/arm64/boot/mkpayload.py \
             -o phone/boot/qcomloader/payload.bin \
             kernel=$GITHUB_WORKSPACE/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
           phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
-      - name: Keep the boot image
+          cp phone/boot/qcomloader/qcomloader-boot.img phone/boot/qcomloader/qcomloader-boot-c.img
+      - name: Build qcomloader (stage D, jumps to XNU), pack the payload and the boot image
+        run: |
+          EXTRA_CFLAGS=-DQCOMLOADER_BOOT_XNU=1 phone/boot/qcomloader/build.sh
+          phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
+      - name: Keep the boot images
         uses: actions/upload-artifact@v4
         with:
           name: qcomloader-payload-boot
-          path: phone/boot/qcomloader/qcomloader-boot.img
+          path: |
+            phone/boot/qcomloader/qcomloader-boot-c.img
+            phone/boot/qcomloader/qcomloader-boot.img
