@@ -28,6 +28,15 @@ This is what of it is built, and what it proves on the phone.
   `memcpy(vmaddr+slide, kernel+fileoff, filesize)`;
 - the tree sits at `rd_pa+rd_size`, boot_args after it (`+0x10000`), `topOfKernelData` after those.
 
+## The data checked against the UEFI loader (what qcomloader now matches)
+
+- `/chosen/random-seed`: 256 bytes (4*SHA512), what Darwin 26's prng reads; `/chosen/embedded-panic-log-size`: 0x80000;
+- `/pram` — the panic log region: reg = { 0xFF000000, 0x80000 } (the last 1 MiB of the window);
+- `boot_args.memSize` = win_size − 0x100000, so the panic region stays out of XNU's memory;
+- the GIC addresses: XNU computes `soc_base + reg` with `soc_base = arm-io/ranges[1]`, so
+  0x400000 + 0x97c0000 = 0x9bc0000 (distributor) and 0x400000 + 0x9800000 = 0x9c00000 (redistributors);
+- `boot_args.commandLine` = `debug=0x8 cpus=1 hv_wdt_pet=1` (no `serial=` without a UART, as the UEFI loader).
+
 ## Building and running
 
 ```sh
