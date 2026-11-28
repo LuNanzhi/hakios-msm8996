@@ -1,11 +1,15 @@
 /*
- * qcomloader, stage A: can the bare-metal environment read aboot's device tree and build
- * XNU's boot_args? Proven through the ramoops log channel, not the panel.
+ * qcomloader, stages A and B1:
+ *   A  - read aboot's device tree, build XNU's boot_args
+ *   B1 - the Apple device tree writer (from the UEFI loader's devicetree.c) and a minimal tree:
+ *        the root with its identity-shaped properties, and /chosen with darwin-board, so XNU
+ *        can find the board's row. The identity (IPSW) and the platform nodes (cpus, arm-io/gic)
+ *        are the later stages.
  *
- * Entry: aboot hands the kernel off through scm_elexec_call in EL1, x0 = its device tree
- * (0x82800000 on this phone, from the earlier probe). This stage only reports: the FDT header,
- * the boot_args the UEFI loader would fill (xnu.h), and where the structure sits. A later
- * stage builds the Apple device tree, loads the XNU payload and hands off.
+ * Everything is reported through the ramoops console (0x92920000); the watchdog reset brings
+ * LineageOS back and the log reads out of /sys/fs/pstore/console-ramoops-0.
+ *
+ * Entry: aboot hands off in EL1, x0 = its device tree (0x82800000 on this phone).
  */
 #include <stdint.h>
 
@@ -19,10 +23,12 @@
 #define WDOG_BARK       (APSS_WDOG_BASE + 0x10)
 #define WDOG_BITE       (APSS_WDOG_BASE + 0x14)
 
-/* aboot's device tree (x0 on entry; the phone log said dtb=0x82800000) */
 #define ABOOT_DTB 0x82800000u
 
-/* XNU's boot_args, as pexpert/arm64/boot.h has it after kernel/patches/0002 (608, not 1024) */
+/* the Apple device tree this loader builds */
+static uint8_t dt_buf[64 * 1024];
+
+/* XNU's boot_args (xnu.h of the UEFI loader) */
 struct boot_video {
 	uint64_t v_baseAddr, v_display, v_rowBytes, v_width, v_height, v_depth;
 };
@@ -43,7 +49,46 @@ struct boot_args {
 	uint64_t memSizeActual;
 };
 
-/* ---- the ramoops console: the log channel (persistent_ram layout) ---- */
+/* ---- bare-metal string/memory helpers (no libc) ---- */
+static void mem_set(void *d, int c, uint32_t n)
+{
+	volatile uint8_t *p = (volatile uint8_t *)d;
+
+	while (n--) {
+		*p++ = (uint8_t)c;
+	}
+}
+
+static void mem_copy(void *d, const void *s, uint32_t n)
+{
+	volatile uint8_t *dp = (volatile uint8_t *)d;
+	const uint8_t *sp = (const uint8_t *)s;
+
+	while (n--) {
+		*dp++ = *sp++;
+	}
+}
+
+static uint32_t str_len(const char *s)
+{
+	uint32_t n = 0;
+
+	while (s[n]) {
+		n++;
+	}
+	return n;
+}
+
+static int str_eq(const char *a, const char *b)
+{
+	while (*a && *a == *b) {
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+/* ---- the ramoops console: the log channel ---- */
 struct ramoops_hdr {
 	uint32_t sig;
 	uint32_t start;
@@ -110,6 +155,88 @@ static void plog_dec(uint64_t v)
 	}
 }
 
+/* ---- Apple device tree writer (the UEFI loader's devicetree.c, bare-metal) ----
+ * node := u32 nProperties, u32 nChildren, props[], children[]
+ * prop := char name[32], u32 length, value padded to 4 bytes
+ */
+struct dt_writer {
+	uint8_t *base, *cur;
+	uint8_t *end;
+	uint32_t *counts[16];
+	int depth;
+	int overflow;
+};
+
+static uint32_t dt_spare[2];
+
+static int dt_room(struct dt_writer *w, uint64_t n)
+{
+	if (!w->overflow && w->end != 0 && (uint64_t)(w->end - w->cur) < n) {
+		w->overflow = 1;
+	}
+	return !w->overflow;
+}
+
+static void dt_prop(struct dt_writer *w, const char *name, const void *data, uint32_t len)
+{
+	if (!dt_room(w, 36 + (((uint64_t)len + 3) & ~3ULL))) {
+		return;
+	}
+	mem_set(w->cur, 0, 32);
+	mem_copy(w->cur, name, str_len(name));
+	*(uint32_t *)(w->cur + 32) = len;
+	mem_set(w->cur + 36, 0, (len + 3) & ~3u);
+	mem_copy(w->cur + 36, data, len);
+	w->cur += 36 + ((len + 3) & ~3u);
+	w->counts[w->depth - 1][0]++;
+}
+
+static void dt_prop_str(struct dt_writer *w, const char *name, const char *value)
+{
+	dt_prop(w, name, value, str_len(value) + 1);
+}
+
+static void dt_prop_u32(struct dt_writer *w, const char *name, uint32_t value)
+{
+	dt_prop(w, name, &value, sizeof(value));
+}
+
+static void dt_prop_u64(struct dt_writer *w, const char *name, uint64_t value)
+{
+	dt_prop(w, name, &value, sizeof(value));
+}
+
+/* a string in a field of fixed size, the rest zeros */
+static void dt_prop_padded(struct dt_writer *w, const char *name, const char *value, uint32_t size)
+{
+	uint8_t field[64];
+
+	mem_set(field, 0, sizeof(field));
+	mem_copy(field, value, str_len(value));
+	dt_prop(w, name, field, size);
+}
+
+static void dt_begin(struct dt_writer *w, const char *name)
+{
+	if (w->depth > 0) {
+		w->counts[w->depth - 1][1]++;
+	}
+	if (!dt_room(w, 8)) {
+		w->counts[w->depth++] = dt_spare;
+		return;
+	}
+	w->counts[w->depth++] = (uint32_t *)w->cur;
+	mem_set(w->cur, 0, 8);
+	w->cur += 8;
+	dt_prop_str(w, "name", name);
+}
+
+static void dt_end(struct dt_writer *w)
+{
+	w->depth--;
+}
+
+/* ---- watch / log helpers ---- */
 static void arm_watchdog(void)
 {
 	*(volatile uint32_t *)WDOG_BARK = 0x8000;
@@ -124,32 +251,75 @@ void qcomloader_main(uint64_t dtb)
 	uint32_t magic = fdt[0], totalsize = fdt[1];
 	static struct boot_args ba;
 	char *p = (char *)&ba;
+	struct dt_writer w = { .base = dt_buf, .cur = dt_buf, .end = dt_buf + sizeof(dt_buf), .depth = 0 };
 	const char *cmd = "debug=0x8 cpus=1";
+	uint32_t dt_len;
 
 	plog_reset();
-	plog_puts("qcomloader stage A: aboot dtb and boot_args\n");
+	plog_puts("qcomloader stage A+B1: aboot dtb, boot_args, the Apple device tree\n");
 
-	/* 1. aboot's device tree: the FDT header (magic 0xd00dfeed, total size) */
+	/* --- stage A: aboot's device tree and boot_args --- */
 	plog_puts("fdt: magic=");
 	plog_hex(magic, 8);
 	plog_puts(" size=");
 	plog_hex(totalsize, 8);
 	plog_putc('\n');
 
-	/* 2. the boot_args the UEFI loader fills (revision 2, version 2) */
 	for (uint32_t i = 0; i < sizeof(ba); i++) {
 		p[i] = 0;
 	}
 	ba.revision = 2;
 	ba.version = 2;
-	ba.deviceTreeP = (dtb != 0) ? dtb : ABOOT_DTB;
-	ba.deviceTreeLength = totalsize;
 	ba.memSize = 0x80000000u;
 	ba.memSizeActual = 0x80000000u;
 	for (int i = 0; cmd[i] && i < BOOT_LINE_LENGTH - 1; i++) {
 		ba.commandLine[i] = cmd[i];
 	}
 
+	/* --- stage B1: the Apple device tree --- */
+	dt_begin(&w, "device-tree");
+	/* the identity-shaped properties XNU's user space reads (fixed placeholders until the IPSW
+	 * identity comes in a later stage): model and compatible as the iPhone 10,2 (iPhone 8 Plus,
+	 * 1080x1920 like this panel) */
+	dt_prop_str(&w, "model", "D201AP");
+	dt_prop_str(&w, "compatible", "D201AP");
+	dt_prop_str(&w, "target-type", "iPhone10,2");
+	dt_prop_str(&w, "platform-name", "t8015");
+	dt_prop_padded(&w, "serial-number", "F0F0000000000000", 32);
+	dt_prop_padded(&w, "mlb-serial-number", "F0F0000000000000", 32);
+	dt_prop_padded(&w, "model-number", "MQAC2", 32);
+	dt_prop_padded(&w, "region-info", "LL/A", 32);
+	dt_prop_padded(&w, "regulatory-model-number", "A1865", 32);
+	dt_prop_u32(&w, "#address-cells", 2);
+	dt_prop_u32(&w, "#size-cells", 2);
+
+	dt_begin(&w, "chosen");
+	dt_prop_u64(&w, "dram-base", 0x80000000);
+	dt_prop_u64(&w, "dram-size", 0x80000000);
+	dt_prop_u32(&w, "debug-enabled", 1);
+	dt_prop_str(&w, "psci-method", "smc");
+	/* the key: the board's row in the kernel's table */
+	dt_prop_str(&w, "darwin-board", "natrium");
+	dt_begin(&w, "memory-map");
+	dt_end(&w);
+	dt_end(&w);
+
+	dt_end(&w);
+
+	dt_len = (uint32_t)(w.cur - w.base);
+
+	/* the boot_args point XNU at the Apple tree */
+	ba.deviceTreeP = (uint64_t)(uintptr_t)dt_buf;
+	ba.deviceTreeLength = dt_len;
+
+	/* --- report --- */
+	plog_puts("apple dt: size=");
+	plog_dec(dt_len);
+	plog_puts(" overflow=");
+	plog_dec((uint64_t)w.overflow);
+	plog_puts(" depth_end=");
+	plog_dec((uint64_t)w.depth);
+	plog_putc('\n');
 	plog_puts("ba: rev=");
 	plog_dec(ba.revision);
 	plog_puts(" ver=");
@@ -158,18 +328,24 @@ void qcomloader_main(uint64_t dtb)
 	plog_hex(ba.deviceTreeP, 10);
 	plog_puts(" dtLen=");
 	plog_dec(ba.deviceTreeLength);
-	plog_puts("\ncmdline=");
+	plog_putc('\n');
+	plog_puts("cmdline=");
 	plog_puts(ba.commandLine);
 	plog_putc('\n');
-
-	/* 3. where the structure sits, so the next stage can put it where XNU looks */
 	plog_puts("ba_pa=");
 	plog_hex((uint64_t)(uintptr_t)&ba, 10);
 	plog_puts(" ba_size=");
 	plog_dec(sizeof(ba));
 	plog_putc('\n');
 
-	plog_puts("stage A done; arming the watchdog\n");
+	/* a first taste of the tree's content: the root node's header and /chosen's darwin-board */
+	plog_puts("dt root: nprops=");
+	plog_dec(*(uint32_t *)(dt_buf + 0));
+	plog_puts(" nchildren=");
+	plog_dec(*(uint32_t *)(dt_buf + 4));
+	plog_putc('\n');
+
+	plog_puts("stage A+B1 done; arming the watchdog\n");
 	arm_watchdog();
 
 	for (;;) {
