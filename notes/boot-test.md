@@ -24,9 +24,34 @@ on-phone run of the port's own code, and it proves the boot chain.
   0x83400000 with the MMU off does not complete. The panel cannot be used as the report channel without
   driving the display controller first.
 
+## The ramoops log channel — proven, 2026-11-28
+
+With no UART and no panel, the report channel is Android's **ramoops console**. This phone's LineageOS
+ramoops (from `/sys/module/ramoops/parameters/`): mem_address 0x92900000, mem_size 0x100000,
+record_size 0x8000, console_size 0x80000, pmsg_size 0x40000, ftrace_size 0x20000. Linux's ramoops lays
+the zones out records-first: the **console zone is at 0x92920000**, size 0x80000, in
+`persistent_ram_buffer` layout (sig "DBGC", start, size, then the data ring).
+
+fbdiag writes the log there (plog_*, the mtk-helio format), arms the APPS watchdog, and the reset
+brings LineageOS back. The log read out:
+
+```
+HAKIOS fbdiag: natrium, the code runs
+dtb=0082800000
+el=1 mpidr=80000000 cntfrq=0124f800
+arming the watchdog; read /sys/fs/pstore/console-ramoops-0 after the reboot
+```
+
+What that proves, beyond the earlier watchdog test:
+
+- **The log channel works end to end**: code runs, writes ramoops, the watchdog reset preserves DRAM,
+  and LineageOS's pstore reads it out. This is now the debug channel for everything that follows.
+- **The boot facts**: `dtb` is passed at **0x82800000** (the loader must keep that), the kernel enters
+  in **EL1**, on **CPU0** (MPIDR_EL1 0x80000000), with CNTFRQ **0x124f800** (19.2 MHz).
+
 ## Next
 
-- The report channel becomes the **UART**: BLSP2 UART2 at 0x75B0000, TLMM GPIO 4/5 (TX/RX), which needs
-  the GCC clocks (BLSP2 AHB 0x325004, UART2 apps 0x329004) and a UART-DM init (registers in
-  `platform/msm_shared/uart_dm.c` of lk2nd). A USB-TTL on the phone's GPIO 4/5 reads the log.
-- Or drive the MDSS/DSI before writing the framebuffer (the larger path).
+- Build the real loader (the mtkloader port): keep x0 = dtb @ 0x82800000, build the Apple device tree
+  and boot_args, load the XNU payload, hand off. Every step can now be logged through ramoops.
+- The panel, the A530 GPU, the RMI4 touch and the WCD9335/Slimbus audio are later drivers; none is
+  needed for the loader and the first XNU boot.
