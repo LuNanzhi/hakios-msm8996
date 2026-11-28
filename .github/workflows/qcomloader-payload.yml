@@ -1,0 +1,55 @@
+# qcomloader with the XNU payload: build the kernel, pack it, pack the boot image
+name: qcomloader-payload
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: phone
+      - uses: actions/checkout@v5
+        with:
+          repository: LuNanzhi/hakios-xnu-kernel
+          ref: msm8996-support
+          path: kernel
+      - name: Tools
+        run: |
+          for attempt in 1 2 3; do
+            if sudo timeout 300 apt-get update -q &&
+               sudo timeout 300 apt-get install -y -q build-essential git curl clang lld python3 perl \
+                   xz-utils flex bison m4 autoconf automake gawk clang-20 lld-20 llvm-20 uuid-dev; then
+              exit 0
+            fi
+            sleep $((attempt * 30))
+          done
+          exit 1
+      - name: The phone's package
+        run: kernel/tools/device.py add --from "$GITHUB_WORKSPACE/phone"
+      - name: The SDK
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks sdks
+          git -C sdks sparse-checkout set iPhoneOS16.5.sdk
+      - name: Build the XNU kernel
+        run: |
+          XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \
+            kernel/build.sh -j8
+      - name: Build qcomloader, pack the payload, pack the boot image
+        run: |
+          phone/boot/qcomloader/build.sh
+          python3 kernel/arch/arm64/boot/mkpayload.py \
+            -o phone/boot/qcomloader/payload.bin \
+            kernel=$GITHUB_WORKSPACE/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
+          phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
+      - name: Keep the boot image
+        uses: actions/upload-artifact@v4
+        with:
+          name: qcomloader-payload-boot
+          path: phone/boot/qcomloader/qcomloader-boot.img
