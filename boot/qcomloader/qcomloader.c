@@ -544,7 +544,7 @@ void qcomloader_main(uint64_t dtb)
 				uint64_t win_size = 0x100000000ULL - phys_base;      /* up to the 4 GB line */
 				uint64_t slide = phys_base - 0xFFFFFFF004000000ULL;  /* KERNEL_VIRT_BASE: pa = va + slide */
 				uint64_t at = sizeof(*mh), end = at + mh->sizeofcmds;
-				uint64_t kern_hi = 0, entry_va = 0, dt_pa, ba_pa, top;
+				uint64_t kern_hi = 0, kern_lo = ~0ULL, entry_va = 0, dt_pa, ba_pa, top;
 
 				plog_puts("stage D: loading XNU, phys_base=");
 				plog_hex(phys_base, 10);
@@ -574,6 +574,9 @@ void qcomloader_main(uint64_t dtb)
 							plog_putc('\n');
 							memset((void *)(uintptr_t)pa, 0, (uint32_t)sg->vmsize);
 							memcpy((void *)(uintptr_t)pa, kernel + sg->fileoff, (uint32_t)sg->filesize);
+							if (pa < kern_lo) {
+								kern_lo = pa;
+							}
 							if (pa + sg->vmsize > kern_hi) {
 								kern_hi = pa + sg->vmsize;
 							}
@@ -584,13 +587,15 @@ void qcomloader_main(uint64_t dtb)
 					at += lc->cmdsize;
 				}
 
-				/* patch XNU's XNULDRST slot: our return stub, the checkpoint to stop at, the slide */
+				/* patch XNU's XNULDRST slot: our return stub, the checkpoint to stop at, the slide.
+				 * Search only the loaded segments (kern_lo..kern_hi): below them is uninitialised
+				 * DDR and it can hold a stale "XNULDRST", which would be patched instead. */
 				{
 					int found = 0;
-					uint64_t *q = (uint64_t *)(uintptr_t)phys_base;
+					uint64_t *q = (uint64_t *)(uintptr_t)kern_lo;
 
 					plog_puts("search XNULDRST in ");
-					plog_hex(phys_base, 10);
+					plog_hex(kern_lo, 10);
 					plog_puts("..");
 					plog_hex(kern_hi, 10);
 					plog_putc('\n');
