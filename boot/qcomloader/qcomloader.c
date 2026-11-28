@@ -49,6 +49,36 @@ struct boot_args {
 	uint64_t memSizeActual;
 };
 
+/* the payload ("XNUP", mkpayload.py) and the XNU Mach-O (payload.c) */
+struct payload_header {
+	uint32_t magic, size;
+};
+struct payload_entry {
+	char name[16];
+	uint32_t size, reserved;
+};
+#define PAYLOAD_MAGIC 0x50554E58u   /* "XNUP" */
+
+struct mach_header_64 {
+	uint32_t magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved;
+};
+struct load_command {
+	uint32_t cmd, cmdsize;
+};
+struct segment_command_64 {
+	uint32_t cmd, cmdsize;
+	char segname[16];
+	uint64_t vmaddr, vmsize, fileoff, filesize;
+	uint32_t maxprot, initprot, nsects, flags;
+};
+#define MH_MAGIC_64   0xFEEDFACFu
+#define LC_SEGMENT_64 0x19u
+#define LC_UNIXTHREAD 0x5u
+
+/* qcomloader is linked at 0x80080000; the payload sits 256 KiB in (past the loader) */
+#define QCOMLOADER_BASE 0x80080000u
+#define PAYLOAD_OFFSET  0x40000u
+
 /* ---- bare-metal string/memory helpers (no libc; the compiler may lower its own copies and
  * fills to memcpy/memset, so those names are defined here) ---- */
 void *memcpy(void *dest, const void *src, unsigned long n)
@@ -387,7 +417,86 @@ void qcomloader_main(uint64_t dtb)
 	plog_dec(*(uint32_t *)(dt_buf + 4));
 	plog_putc('\n');
 
-	plog_puts("stage A+B1 done; arming the watchdog\n");
+	/* --- stage C probe: the payload and the XNU Mach-O --- */
+	{
+		uint8_t *payload = (uint8_t *)(uintptr_t)(QCOMLOADER_BASE + PAYLOAD_OFFSET);
+		struct payload_header *ph = (struct payload_header *)payload;
+
+		plog_puts("payload: magic=");
+		plog_hex(ph->magic, 8);
+		plog_puts(" size=");
+		plog_hex(ph->size, 8);
+		plog_putc('\n');
+
+		if (ph->magic == PAYLOAD_MAGIC) {
+			const uint8_t *p = payload + sizeof(*ph);
+			const uint8_t *pend = p + ph->size;
+			const uint8_t *kernel = 0;
+			uint32_t kernel_size = 0;
+
+			while ((uint64_t)(pend - p) >= sizeof(struct payload_entry)) {
+				const struct payload_entry *e = (const struct payload_entry *)p;
+
+				if (e->name[0] == 0) {
+					break;
+				}
+				if (e->name[0] == 'k' && e->name[1] == 'e' && e->name[2] == 'r' && e->name[3] == 'n' &&
+				    e->name[4] == 'e' && e->name[5] == 'l' && e->name[6] == 0) {
+					kernel = p + sizeof(*e);
+					kernel_size = e->size;
+				}
+				p += sizeof(*e) + (((uint64_t)e->size + 15) & ~15ULL);
+			}
+			plog_puts("payload kernel: ");
+			plog_dec(kernel_size);
+			plog_puts(" bytes at ");
+			plog_hex((uint64_t)(uintptr_t)kernel, 10);
+			plog_putc('\n');
+
+			if (kernel != 0 && kernel_size > sizeof(struct mach_header_64)) {
+				const struct mach_header_64 *mh = (const struct mach_header_64 *)kernel;
+				uint64_t vm_lo = ~0ULL, vm_hi = 0, entry_va = 0, at = sizeof(*mh);
+				uint64_t end = at + mh->sizeofcmds;
+
+				plog_puts("macho: magic=");
+				plog_hex(mh->magic, 8);
+				plog_puts(" ncmds=");
+				plog_dec(mh->ncmds);
+				plog_putc('\n');
+				for (uint32_t i = 0; i < mh->ncmds && at + sizeof(struct load_command) <= end; i++) {
+					const struct load_command *lc = (const struct load_command *)(kernel + at);
+
+					if (lc->cmdsize < sizeof(*lc)) {
+						break;
+					}
+					if (lc->cmd == LC_SEGMENT_64) {
+						const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+
+						if (sg->vmsize != 0) {
+							if (sg->vmaddr < vm_lo) {
+								vm_lo = sg->vmaddr;
+							}
+							if (sg->vmaddr + sg->vmsize > vm_hi) {
+								vm_hi = sg->vmaddr + sg->vmsize;
+							}
+						}
+					} else if (lc->cmd == LC_UNIXTHREAD && lc->cmdsize >= 16 + 33 * 8) {
+						entry_va = ((const uint64_t *)((const uint8_t *)lc + 16))[32];
+					}
+					at += lc->cmdsize;
+				}
+				plog_puts("vm_lo=");
+				plog_hex(vm_lo, 10);
+				plog_puts(" vm_hi=");
+				plog_hex(vm_hi, 10);
+				plog_puts(" entry_va=");
+				plog_hex(entry_va, 10);
+				plog_putc('\n');
+			}
+		}
+	}
+
+	plog_puts("stage A+B2+C-probe done; arming the watchdog\n");
 	arm_watchdog();
 
 	for (;;) {
