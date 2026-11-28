@@ -257,6 +257,10 @@ void qcomloader_main(uint64_t dtb)
 	struct dt_writer w = { .base = dt_buf, .cur = dt_buf, .end = dt_buf + sizeof(dt_buf), .depth = 0 };
 	const char *cmd = "debug=0x8 cpus=1";
 	uint32_t dt_len;
+	uint64_t mpidr, cntfrq;
+
+	__asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+	__asm__ volatile("mrs %0, cntfrq_el0" : "=r"(cntfrq));
 
 	plog_reset();
 	plog_puts("qcomloader stage A+B1: aboot dtb, boot_args, the Apple device tree\n");
@@ -304,6 +308,41 @@ void qcomloader_main(uint64_t dtb)
 	/* the key: the board's row in the kernel's table */
 	dt_prop_str(&w, "darwin-board", "natrium");
 	dt_begin(&w, "memory-map");
+	dt_end(&w);
+	dt_end(&w);
+
+	/* --- stage B2: the platform nodes, msm8996 values from soc.dtsi --- */
+	dt_begin(&w, "cpus");
+	dt_begin(&w, "cpu0");
+	dt_prop_str(&w, "device_type", "cpu");
+	dt_prop_str(&w, "state", "running");
+	dt_prop_u32(&w, "reg", (uint32_t)mpidr);
+	dt_prop_u32(&w, "cpu-id", 0);
+	dt_prop_u64(&w, "timebase-frequency", cntfrq);
+	dt_prop_u64(&w, "fixed-frequency", cntfrq);
+	dt_prop_u64(&w, "clock-frequency", 1800000000ULL);
+	dt_prop_u64(&w, "bus-frequency", 100000000ULL);
+	dt_prop_u64(&w, "memory-frequency", 100000000ULL);
+	dt_prop_u64(&w, "peripheral-frequency", 24000000ULL);
+	dt_end(&w);
+	dt_end(&w);
+
+	dt_begin(&w, "arm-io");
+	dt_prop_str(&w, "device_type", "natrium");
+	{
+		uint64_t ranges[3] = { 0, 0x400000, 0x3fc00000 };
+		dt_prop(&w, "ranges", ranges, sizeof(ranges));
+	}
+	dt_prop_u32(&w, "#address-cells", 2);
+	dt_prop_u32(&w, "#size-cells", 2);
+	dt_begin(&w, "gic");
+	dt_prop_str(&w, "device_type", "interrupt-controller");
+	dt_prop_str(&w, "compatible", "arm,gic-v3");
+	{
+		uint64_t gic_reg[4] = { 0x9bc0000 - 0x400000, 0x10000, 0x9c00000 - 0x400000, 0x100000 };
+		dt_prop(&w, "reg", gic_reg, sizeof(gic_reg));
+	}
+	dt_prop_u64(&w, "redistributor-stride", 0x40000);
 	dt_end(&w);
 	dt_end(&w);
 
