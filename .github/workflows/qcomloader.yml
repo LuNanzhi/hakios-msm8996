@@ -1,0 +1,35 @@
+# qcomloader: the bare-metal msm8996 loader probe compiles and packs a boot image
+name: qcomloader
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tools
+        run: |
+          for attempt in 1 2 3; do
+            if sudo timeout 240 apt-get update -q &&
+               sudo timeout 240 apt-get install -y -q clang lld; then
+              exit 0
+            fi
+            sleep $((attempt * 30))
+          done
+          exit 1
+      - name: Build qcomloader
+        run: boot/qcomloader/build.sh
+      - name: Pack the boot image
+        run: boot/qcomloader/make-boot.sh
+      - name: Keep the boot image
+        uses: actions/upload-artifact@v4
+        with:
+          name: qcomloader-boot
+          path: boot/qcomloader/qcomloader-boot.img
