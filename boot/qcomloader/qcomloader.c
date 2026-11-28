@@ -356,6 +356,18 @@ void qcomloader_main(uint64_t dtb)
 	dt_prop_str(&w, "psci-method", "smc");
 	/* the key: the board's row in the kernel's table */
 	dt_prop_str(&w, "darwin-board", "natrium");
+	/* XNU's prng takes its seed from here (256 = 4*SHA512, as Darwin 26 asks); a deterministic
+	 * one for now: enough to boot, tools/identity.py is how a real one is made later */
+	{
+		uint8_t seed[256];
+		uint64_t s = 0x9e3779b97f4a7c15ULL;
+
+		for (int i = 0; i < 256; i++) {
+			s = s * 6364136223846793005ULL + 1442695040888963407ULL;
+			seed[i] = (uint8_t)(s >> 56);
+		}
+		dt_prop(&w, "random-seed", seed, sizeof(seed));
+	}
 	dt_begin(&w, "memory-map");
 	dt_end(&w);
 	dt_end(&w);
