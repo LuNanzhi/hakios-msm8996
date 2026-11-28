@@ -64,7 +64,7 @@ fault_common:
     mov     x19, x0
     ldr     x20, =0x83400000
     ldr     x21, =0xff0000ff         /* red, BGRA if the panel is little-endian RGBX */
-    mov     x22, #(1080 * 1920)
+    ldr     x22, =2073600            /* 1080 * 1920 */
 1:  str     x21, [x20], #4
     subs    x22, x22, #1
     b.ne    1b
