@@ -660,7 +660,26 @@ void qcomloader_main(uint64_t dtb)
 
 				{
 					typedef void (*entry_fn)(uint64_t);
+					uint64_t p;
 
+					/* Write everything we loaded back to RAM (dirty cache lines are not in
+					 * memory for XNU's start.s to read), then switch the caches and the MMU
+					 * off, exactly as the UEFI loader's jump_to_kernel does. */
+					__asm__ volatile("dsb sy" ::: "memory");
+					for (p = phys_base; p < kern_hi; p += 64) {
+						__asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
+					}
+					__asm__ volatile("dsb sy\nisb" ::: "memory");
+					__asm__ volatile(
+						"mrs x2, sctlr_el1\n"
+						"bic x2, x2, #0x1\n"    /* M: MMU off */
+						"bic x2, x2, #0x4\n"    /* C: data cache off */
+						"bic x2, x2, #0x1000\n" /* I: instruction cache off */
+						"msr sctlr_el1, x2\n"
+						"isb\n"
+						"ic iallu\n"
+						"dsb sy\n"
+						"isb\n");
 					((entry_fn)(uintptr_t)(entry_va + slide))(ba_pa);
 				}
 			}
