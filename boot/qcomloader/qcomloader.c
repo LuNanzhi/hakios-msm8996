@@ -85,6 +85,19 @@ struct segment_command_64 {
 #define QCOMLOADER_BOOT_XNU 0
 #endif
 
+/* the checkpoint XNU stops at and returns the log (see 0002-platform-arm64.patch):
+ * 30 arm_init, 50 past the first kprintf, 0 none */
+#ifndef QCOMLOADER_CHECKPOINT
+#define QCOMLOADER_CHECKPOINT 50
+#endif
+
+/* XNU's way back (osfmk/arm64/loader_return.c): qcomloader patches the XNULDRST slot in the
+ * kernel image with this stub's address, a checkpoint number and the slide; XNU jumps here with
+ * x0 = its log's physical address, x1 = length, x2 = reason. It writes the log into the ramoops
+ * console and resets, so the log reads back out of /sys/fs/pstore/console-ramoops-0. */
+void qcom_return_stub(void);
+void qcom_return_c(uint64_t log_pa, uint64_t len, uint64_t reason);
+
 /* ---- bare-metal string/memory helpers (no libc; the compiler may lower its own copies and
  * fills to memcpy/memset, so those names are defined here) ---- */
 void *memcpy(void *dest, const void *src, unsigned long n)
@@ -538,6 +551,33 @@ void qcomloader_main(uint64_t dtb)
 					}
 					at += lc->cmdsize;
 				}
+
+				/* patch XNU's XNULDRST slot: our return stub, the checkpoint to stop at, the slide */
+				{
+					int found = 0;
+					uint64_t *q = (uint64_t *)(uintptr_t)phys_base;
+
+					for (; q < (uint64_t *)(uintptr_t)kern_hi; q++) {
+						if (*q == 0x545352444C554E58ULL /* "XNULDRST" */) {
+							q[1] = (uint64_t)(uintptr_t)&qcom_return_stub;
+							q[2] = QCOMLOADER_CHECKPOINT;
+							q[3] = slide;
+							found = 1;
+							plog_puts("return slot at ");
+							plog_hex((uint64_t)(uintptr_t)q, 10);
+							plog_puts(" checkpoint ");
+							plog_dec(QCOMLOADER_CHECKPOINT);
+							plog_puts(" slide ");
+							plog_hex(slide, 10);
+							plog_putc('\n');
+							break;
+						}
+					}
+					if (!found) {
+						plog_puts("XNULDRST slot not found in the kernel\n");
+					}
+				}
+
 				dt_pa = (kern_hi + 0x4000 - 1) & ~0x3FFFULL;
 				ba_pa = dt_pa + 0x10000;
 				top = ba_pa + 0x4000;
@@ -594,6 +634,64 @@ void qcomloader_main(uint64_t dtb)
 	plog_puts("stage A+B2+C-probe done; arming the watchdog\n");
 	arm_watchdog();
 
+	for (;;) {
+		__asm__ volatile("wfe");
+	}
+}
+
+/* ---- XNU's way back ------------------------------------------------------ */
+/*
+ * qcomloader patches the XNULDRST slot with this stub's address; XNU (MMU off, by
+ * osfmk/arm64/loader_return.c) jumps here with x0 = the log's physical address, x1 = its
+ * length, x2 = the reason (0 orderly, 1 early exception). The log goes into the ramoops
+ * console, then the phone resets and LineageOS reads it out of /sys/fs/pstore/console-ramoops-0.
+ */
+__asm__(
+	".text\n"
+	".balign 16\n"
+	".globl qcom_return_stub\n"
+	"qcom_return_stub:\n"
+	"  mov x19, x0\n"
+	"  mov x20, x1\n"
+	"  mov x21, x2\n"
+	"  ldr x0, =0x83000000\n"
+	"  mov sp, x0\n"
+	"  mov x0, x19\n"
+	"  mov x1, x20\n"
+	"  mov x2, x21\n"
+	"  bl qcom_return_c\n"
+	"1: wfe\n"
+	"  b 1b\n"
+);
+
+void qcom_return_c(uint64_t log_pa, uint64_t len, uint64_t reason)
+{
+	plog_puts("\n--- XNU returned: reason=");
+	plog_dec(reason);
+	plog_puts(" log=");
+	plog_hex(log_pa, 10);
+	plog_puts(" len=");
+	plog_dec(len);
+	plog_puts(" ---\n");
+
+	if (log_pa >= 0x80000000ULL && log_pa < 0x100000000ULL && len > 0 && len < 0x100000ULL) {
+		const volatile char *p = (const volatile char *)(uintptr_t)log_pa;
+		uint64_t i;
+
+		for (i = 0; i < len; i++) {
+			plog_putc(p[i]);
+		}
+		if (len != 0 && p[len - 1] != '\n') {
+			plog_putc('\n');
+		}
+	}
+	plog_puts("--- end of the XNU log ---\n");
+
+	/* reset: the log survives in DRAM, the next Android boot reads it */
+	*(volatile uint32_t *)WDOG_BARK = 0x8000;
+	*(volatile uint32_t *)WDOG_BITE = 0x8000;
+	*(volatile uint32_t *)WDOG_RESET = 1;
+	*(volatile uint32_t *)WDOG_CTL = (*(volatile uint32_t *)WDOG_CTL) | 1u;
 	for (;;) {
 		__asm__ volatile("wfe");
 	}
