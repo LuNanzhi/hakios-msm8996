@@ -356,6 +356,7 @@ void qcomloader_main(uint64_t dtb)
 	dt_prop_str(&w, "psci-method", "smc");
 	/* the key: the board's row in the kernel's table */
 	dt_prop_str(&w, "darwin-board", "natrium");
+	dt_prop_u32(&w, "embedded-panic-log-size", 0x80000);
 	/* XNU's prng takes its seed from here (256 = 4*SHA512, as Darwin 26 asks); a deterministic
 	 * one for now: enough to boot, tools/identity.py is how a real one is made later */
 	{
@@ -406,6 +407,16 @@ void qcomloader_main(uint64_t dtb)
 	dt_prop_u64(&w, "redistributor-stride", 0x40000);
 	dt_end(&w);
 	dt_end(&w);
+
+	/* the panic log region: the last 1 MiB of the window (0x93000000 + 0x6D000000 - 0x100000),
+	 * kept out of XNU's memory, as the UEFI loader keeps it */
+	{
+		uint64_t pram_reg[2] = { 0xFF000000ULL, 0x80000 };
+
+		dt_begin(&w, "pram");
+		dt_prop(&w, "reg", pram_reg, sizeof(pram_reg));
+		dt_end(&w);
+	}
 
 	dt_end(&w);
 
@@ -626,8 +637,8 @@ void qcomloader_main(uint64_t dtb)
 					bap->version = 2;
 					bap->virtBase = 0xFFFFFFF004000000ULL;
 					bap->physBase = phys_base;
-					bap->memSize = win_size;
-					bap->memSizeActual = win_size;
+					bap->memSize = win_size - 0x100000;     /* the last 1 MiB is the panic log */
+					bap->memSizeActual = win_size - 0x100000;
 					bap->topOfKernelData = top;
 					bap->deviceTreeP = dt_pa;
 					bap->deviceTreeLength = dt_len;
