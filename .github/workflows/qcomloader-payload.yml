@@ -39,6 +39,10 @@ jobs:
           git -C sdks sparse-checkout set iPhoneOS16.5.sdk
       - name: Build the XNU kernel
         run: |
+          echo "pwd=$(pwd)"
+          ls -la | head -5
+          ls -la kernel | head -10
+          file kernel/build.sh
           XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \
             kernel/build.sh -j8
       - name: Build qcomloader, pack the payload, pack the boot image
