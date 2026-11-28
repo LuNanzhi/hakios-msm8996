@@ -1,51 +1,88 @@
 # The boot path for the MSM8996
 
-The kernel's loader ([arch/arm64/boot](https://github.com/oosexgang/hakios-xnu-kernel/tree/common/arch/arm64/boot)
-of the kernel's repository) runs under a UEFI. The phones the project runs on boot it with `fastboot boot` of a
-`boot.img` that packs their UEFI build plus the loader-and-kernel payload. For this SoC there is no UEFI yet;
-these are the options, best first.
+The kernel's QCOM loader runs under a UEFI (Mu-Silicium), which does not support this SoC. The project's other
+port — [xnu-kernel-mtk-helio](https://github.com/oosexgang/xnu-kernel-mtk-helio), Helio G85 — runs the same XNU
+through **its own bare-metal loader** (`mtkloader`) chained by the phone's stock LK, no UEFI anywhere, and reaches
+the home screen. The msm8996's stock bootloader (`aboot`) **is an LK**, so that path transfers to this phone, and
+its `fastboot boot` (which this unit is known to take — it boots mainline Linux that way) makes it safer still:
+the loader runs from RAM and nothing is written to the storage.
 
-## 1. Port Mu-Silicium to the msm8996
+## Decision
 
-What the project's phones use: [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium) (Project Mu/EDK2).
-Its [Status.md](https://github.com/Project-Silicium/Mu-Silicium/blob/main/Status.md) covers only modern
-Snapdragons (SD8 Elite, 8 Gen 1, 888, 7s Gen 2 ...); the msm8996 is not there, so a port means its platform package:
-the memory map, the UEFI drivers (storage, display/GOP, the keys, the charger protocols), and the boot shim
-described in the kernel's `Documentation/porting.md` step 2. The abandoned
-[EFIDroid](https://github.com/EFIDroid/projectmanagement) (LK-based UEFI) is the closest reference for this SoC,
-but it was discontinued and its 64-bit support never left the ground. Largest amount of work; gives the exact
-environment the loader was written for.
+**Port `mtkloader` to the QCOM msm8996, and start it with `fastboot boot`.** No UEFI, no Mu-Silicium port, no
+write to the phone's storage (a reboot gives Android back). The two references are the QCOM side's UEFI loader
+(`arch/arm64/boot/` of [hakios-xnu-kernel](https://github.com/oosexgang/hakios-xnu-kernel)) and the MTK side's
+`mtkloader` (`loader/` of [xnu-kernel-mtk-helio](https://github.com/oosexgang/xnu-kernel-mtk-helio)); the kernel
+underneath is the same in both.
 
-## 2. lk2nd as the second stage
+```
+boot ROM -> SBL/XBL -> aboot (the phone's own, untouched)
+   `fastboot boot` (or a flashed boot image): aboot loads its "kernel" as a Linux arm64 Image, MMU off, x0 = DT
+      the "kernel" is:  qcomloader | padding | the XNU payload ("XNUP": kernel + small root)
+         qcomloader (ported mtkloader): framebuffer from aboot, builds the Apple DT and boot_args,
+            names the board /chosen/darwin-board, hands off to XNU; a watcher resets if the kernel never returns
+               XNU -> launchd -> backboardd -> SpringBoard
+            ... the run ends -> back into the loader -> the log into ramoops -> warm reset -> Android
+```
 
-[lk2nd](https://github.com/msm8916-mainline/lk2nd) supports the msm8996 target and has a device tree for this
-phone (`msm8996-xiaomi-mi5s-plus.dts`, board-id 47/0). It runs from `fastboot boot` (or from the boot partition),
-presents its own fastboot with DT and cmdline controls, and can chain-load. It does not give the loader a UEFI;
-either the loader gains a bare-metal start (work), or lk2nd loads a small UEFI core, or the payload runs from a
-minimal EFI shim. Least new code, but furthest from the loader's assumptions.
+## What the port is, file by file
 
-## 3. The MT6768 way: the phone's own loader, chained
+`mtkloader`'s platform-independent core (the hand-over, the payload, the Apple device tree and boot_args, the
+ramoops log, the watcher) comes over as is. What is MediaTek-specific gets a QCOM msm8996 version:
 
-The project's other no-UEFI port ([xnu-kernel-mtk-helio](https://github.com/oosexgang/xnu-kernel-mtk-helio),
-Helio G85) keeps the stock boot chain (`boot ROM → preloader → the stock LK`) and puts its own loader where the
-Android kernel would be, in `boot_a`; the LK's framebuffer is the display, the chain returns to Android on a
-reboot, and `boot_b` is never written. On this phone that plays on top of the stock aboot and its
-`fastboot boot` (which this unit is known to take: it boots mainline Linux that way), with no UEFI anywhere.
-This is the fallback when the two above are not taken.
+| mtk-helio file | On this phone | Size of the change |
+| --- | --- | --- |
+| `start.S`, `link.ld` | the arm64 Image header aboot looks for; the entry and the secondary core's entry | small: the header is the Linux arm64 Image format aboot already loads (kernel 0x80008000, the DT in x0) |
+| `mtkloader.c` | the choice, the payload, the DT, the log, the watcher | small: strip the MTK board probes, keep the core |
+| `mtkdbg.h` | output with the MMU off | medium: text on aboot's framebuffer instead of LK's (the panel is a Sharp TD4722 1080x1920; see notes/panel.md) |
+| `msdc.h` | the storage as LK left it (eMMC, PIO) | **large: becomes a UFS read** — the msm8996's UFS 2.0 host at 0x624000 (`jedec,ufs-2.0`), enough to read the XNU payload and, later, the root partition |
+| `mtkspi.h`, `tcm.h` | the touch controller's bus and firmware | later: this phone's touch is a Synaptics RMI4 on I2C (blsp2_i2c6), not SPI — a new driver, not a port |
+| `mtkpwrap.h`, `mtkmali.h`, `mtkcam.h`, `mtkconnsys.h` | probes that report and go back | drop for the first boot (the PMIC keys, the A530, the camera and Wi-Fi have no drivers yet anyway) |
+| `chainboot.py` | the boot image | small: QCOM's boot.img format (page 4096, kernel 0x80008000, ramdisk 0x81000000, tags 0x80000100, append_dtb) instead of MTK's — this project already packs these in `xiaomi-natrium-arch` |
+| `identity.h`, `mkidentity.py` | the device-tree identity user space sees | unchanged (the IPSW's identity, as the QCOM side makes it) |
 
-## What each needs
+The kernel needs nothing new for the boot itself: its GICv3, PSCI, board table and return-to-loader path are the
+QCOM side's, already compiled for this package (`soc.dtsi`). A driver for the A530, the RMI4 touch and the
+WCD9335/Slimbus audio are later work, not part of the boot path.
 
-| Path | New code | Display | Storage | Return to Android |
-| --- | --- | --- | --- | --- |
-| Mu-Silicium port | a platform package + UEFI drivers | the firmware's own panel driver (TD4722 command mode) | UFS 2.0 driver in UEFI | `fastboot boot` from RAM |
-| lk2nd | a UEFI core or a bare-metal loader | LK's own (needs the panel driver) | lk2nd's UFS | reboot |
-| MT6768 way | the loader on bare metal, much of `efi.h` replaced | the stock LK's framebuffer | the stock LK's UFS | reboot |
+## Phases
 
-## Boot data for whichever path, from the mainline tree
+1. **`fbdiag` on the phone.** The mtk-helio first step, ported: does our code run, and can it say so — text on
+   aboot's framebuffer, the log in ramoops. Started with `fastboot boot`. This is the point where the port proves
+   the hand-over, the framebuffer and the log channel, with nothing else.
+2. **The loader, Android by default.** The qcomloader packed in front of nothing but the XNU payload (no Android
+   image chained yet — `fastboot boot` gives the phone back on a reboot, so there is nothing to chain). The
+   payload is read from RAM (packed into the boot image) before UFS reading is needed.
+3. **UFS read, and the root.** Read the payload and then the small root from a partition, as the QCOM side does;
+   this is where the UFS-read work of `msdc.h` → UFS lands.
+4. **The XNU boot.** Build the Apple device tree, hand off, bring the log back through ramoops, and iterate on
+   the kernel's first-boot log lines (`board: natrium ...`).
 
-- RAM: from `0x80000000` (4 or 6 GB on this phone; the bootloader fills the size).
-- The panel: Sharp TD4722, command-mode DSI, 1080x1920, reset on TLMM GPIO 8, TE on GPIO 10, backlight on the
-  PMI8996's WLED (`qcom,enabled-strings = <0 1>`); JDI r63452 on some units.
-- PSCI 1.0, method `smc`; the four Kryo cores' MPIDRs are `0x000`, `0x001`, `0x100`, `0x101` (two clusters of
-  two), which is why `soc.dtsi` gives `core-mpidrs` (the loader enumerates from that list).
+The trigger mtk-helio uses (a request written to ramoops' pmsg zone from Android) is optional here: `fastboot
+boot` already starts the loader only when asked, so the loader can start XNU directly. It is kept only if the
+chain-into-Android mode is wanted later.
+
+## What each path would have cost
+
+| Path | New code | Display | Storage | Writes to the phone | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| Mu-Silicium port | a platform package + full UEFI drivers | the firmware's own panel driver | UFS 2.0 driver in UEFI | none (`fastboot boot`) | largest; closest to the loader's assumptions, but no reference for this SoC |
+| **mtkloader port** | `msdc.h`→UFS, `mtkdbg.h`→aboot framebuffer, the rest unchanged | aboot's framebuffer (TD4722) | UFS 2.0 read | none (`fastboot boot`) | **chosen**: a verified architecture, a SoC whose aboot is an LK, and a safe RAM-only start |
+| lk2nd second stage | a UEFI core or a bare-metal loader | lk2nd's own | lk2nd's UFS | none | useful later for DT/cmdline control; not needed to start |
+
+## Boot data, from the mainline tree
+
+- RAM from 0x80000000 (4 or 6 GB); the bootloader fills the size.
+- The panel: Sharp TD4722 command-mode DSI, 1080x1920, reset TLMM GPIO 8, TE GPIO 10, backlight on the PMI8996's
+  WLED (notes/panel.md).
+- PSCI 1.0, method `smc`; the four Kryo cores' MPIDRs are 0x000, 0x001, 0x100, 0x101 — `soc.dtsi` carries
+  `core-mpidrs` for that.
 - The GIC is a GICv3 (dist 0x9bc0000, redist 0x9c00000, stride 0x40000): the kernel's GICv3 driver is used as is.
+- UFS 2.0 host at 0x624000, `jedec,ufs-2.0`; the debug UART is BLSP2 UART2 (0x75b0000, TLMM GPIO 4/5).
+- Android's ramoops zones on this phone's mainline tree: `ramoops@92900000` (the log's way back).
+
+## What you need on the phone
+
+- An unlocked bootloader, and `fastboot boot` working (both already used for this unit's Arch Linux work).
+- A copy of the stock boot image to roll back to (the port never writes `boot`, so this is only insurance).
+- Root under Android only if the chain-into-Android trigger is wanted later; the RAM-only start does not need it.
