@@ -64,6 +64,8 @@ static uint64_t read_cntfrq(void)
 	return v;
 }
 
+void arm_watchdog(void);
+
 /* One digit 0-15 as a strip of 8x16 blocks across the boot row. */
 static void digit_strip(uint32_t column, uint32_t value)
 {
