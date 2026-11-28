@@ -108,7 +108,29 @@ void fbdiag_main(uint64_t dtb)
 		digit_strip(7 + i, (uint32_t)((read_cntfrq() >> (4 * (7 - i))) & 0xf));
 	}
 
+	arm_watchdog();
+
 	for (;;) {
 		__asm__ volatile("wfe");
 	}
+}
+
+/*
+ * The watchdog arm, run after the picture is painted: if this code executes at all, the phone
+ * resets itself a few seconds later — the "the code ran" signal even when the panel shows
+ * nothing (aboot may not have left the display scanning the framebuffer). A reset a few seconds
+ * after `fastboot boot`, with no button press, means fbdiag ran.
+ */
+#define APSS_WDOG_BASE  0x9830000u
+#define WDOG_CTL        (APSS_WDOG_BASE + 0x08)
+#define WDOG_RESET      (APSS_WDOG_BASE + 0x04)
+#define WDOG_BARK       (APSS_WDOG_BASE + 0x10)
+#define WDOG_BITE       (APSS_WDOG_BASE + 0x14)
+
+void arm_watchdog(void)
+{
+	*(volatile uint32_t *)WDOG_BARK = 0x8000;
+	*(volatile uint32_t *)WDOG_BITE = 0x8000;
+	*(volatile uint32_t *)WDOG_RESET = 1;
+	*(volatile uint32_t *)WDOG_CTL = (*(volatile uint32_t *)WDOG_CTL) | 1u;
 }
