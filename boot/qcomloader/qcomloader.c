@@ -649,7 +649,14 @@ void qcomloader_main(uint64_t dtb)
 					bap->memSize = win_size - 0x100000;     /* the last 1 MiB is the panic log */
 					bap->memSizeActual = win_size - 0x100000;
 					bap->topOfKernelData = top;
-					bap->deviceTreeP = dt_pa;
+					/* XNU's SecureDT wants the tree's KERNEL VA, not its physical
+					 * address: arm_vm_init() runs PE_slide_devicetree(physmap_va -
+					 * end_kern) on it after the V=P mapping is dropped, which only
+					 * lands on the physmap address if the pointer started out as the
+					 * KVA (end_kern).  The UEFI loader does the same with `dt_pa -
+					 * slide'.  A physical pointer there faults in pmap_bootstrap
+					 * (far = dt_pa + 4, translation fault). */
+					bap->deviceTreeP = dt_pa - slide;
 					bap->deviceTreeLength = dt_len;
 					{
 						const char *xcmd = "debug=0x8 cpus=1 hv_wdt_pet=1";
