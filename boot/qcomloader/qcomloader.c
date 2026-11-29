@@ -378,7 +378,11 @@ void qcomloader_main(uint64_t dtb)
 	dt_begin(&w, "cpu0");
 	dt_prop_str(&w, "device_type", "cpu");
 	dt_prop_str(&w, "state", "running");
-	dt_prop_u32(&w, "reg", (uint32_t)mpidr);
+	/* XNU's ml_get_cpu_number() masks the phys id down to MPIDR Aff0/Aff1/Aff2,
+	 * so the dt's "reg" must be that part (0 for the boot core), not the whole
+	 * MPIDR (0x80000000): otherwise it never matches and cpu_init()'s
+	 * ml_get_cpu_number_local() panics (cpu_id = -1). */
+	dt_prop_u32(&w, "reg", (uint32_t)mpidr & 0xFFFFFFu);
 	dt_prop_u32(&w, "cpu-id", 0);
 	dt_prop_u64(&w, "timebase-frequency", cntfrq);
 	dt_prop_u64(&w, "fixed-frequency", cntfrq);
