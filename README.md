@@ -1,5 +1,7 @@
 # Xiaomi Mi 5s Plus (`natrium`)
 
+> 中文版：[README.zh-CN.md](README.zh-CN.md)
+
 | | |
 | --- | --- |
 | Device | Xiaomi Mi 5s Plus, codename `natrium` |
