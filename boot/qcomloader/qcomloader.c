@@ -379,6 +379,13 @@ void qcomloader_main(uint64_t dtb)
 	dt_begin(&w, "defaults");
 	dt_end(&w);
 
+	/* IOKit publishes its NVRAM object on this node (XNU's
+	 * IOPlatformExpertDevice::createNVRAM() returns early without it, and the
+	 * later getDTNVRAM() asserts gIOOptionsEntry != NULL).  Empty is enough,
+	 * as on hackios' own loader tree. */
+	dt_begin(&w, "options");
+	dt_end(&w);
+
 	/* --- stage B2: the platform nodes, msm8996 values from soc.dtsi --- */
 	dt_begin(&w, "cpus");
 	dt_begin(&w, "cpu0");
