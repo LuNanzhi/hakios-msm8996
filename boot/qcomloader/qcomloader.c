@@ -720,6 +720,18 @@ __asm__(
 	".balign 16\n"
 	".globl qcom_return_stub\n"
 	"qcom_return_stub:\n"
+	/* XNU can arrive here with the MMU and the data cache on: the C loader_jump()
+	 * does not turn them off (unlike the assembly LOADER_CHECKPOINT macro). The
+	 * loader's stack and the ramoops are physical, so switch them off first. */
+	"  ic iallu\n"
+	"  dsb sy\n"
+	"  isb\n"
+	"  mrs x9, sctlr_el1\n"
+	"  bic x9, x9, #0x1\n"
+	"  bic x9, x9, #0x4\n"
+	"  bic x9, x9, #0x1000\n"
+	"  msr sctlr_el1, x9\n"
+	"  isb\n"
 	"  mov x19, x0\n"
 	"  mov x20, x1\n"
 	"  mov x21, x2\n"
