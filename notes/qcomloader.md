@@ -13,6 +13,39 @@ This is what of it is built, and what it proves on the phone.
 | **C probe** | read the XNUP payload at 0x80080000+0x40000 (header + entries), find the kernel, walk its Mach-O load commands (segments → vm_lo/vm_hi, LC_UNIXTHREAD → entry_va) | the payload format and XNU's image layout |
 | **D** | load the segments at `vmaddr + slide` (slide = phys_base − KERNEL_VIRT_BASE), put the tree and the boot_args, patch XNU's `XNULDRST` slot (return stub, checkpoint, slide), jump `entry_va + slide` with x0 = the boot_args | jumps; XNU returns at the checkpoint (50, past the first kprintf) or on a panic, and the log lands in the ramoops console |
 
+## What the phone proved (checkpoint by checkpoint)
+
+qcomloader patches XNU's `XNULDRST` slot with a checkpoint number and the return stub's
+address; when the kernel reaches that checkpoint it returns to the stub, which writes
+`--- XNU returned: reason=2 ---` into the ramoops (and `len=` of the kernel log).
+
+| Checkpoint | Reached | What it proves |
+| --- | --- | --- |
+| 1 | yes | `start_first_cpu` entered (the `_start` trampoline ran) |
+| 7 | yes | `common_start`, just before the MMU comes on |
+| 8 | yes | MMU on, SCTLR read-back matched |
+| 11 | yes | `common_start` done, about to `ret` into `arm_init` |
+| 30 | yes | **`arm_init` entered (C code)** — log buffer ready, no kprintf yet |
+| 50 | pending | past the first kprintf — the boot log itself |
+
+Four bugs were found and fixed on the way (each hid the next):
+
+1. **SCTLR read-back spin** — XNU compares SCTLR_EL1 with `SCTLR_EL1_DEFAULT` and spins
+   (`bne .`) on a mismatch; MSM8996 ignores some Apple-private bits, so it spun right
+   after the MMU came on (checkpoint 7 passed, 8 never). The patch turns that `bne` into
+   a `nop`.
+2. **Bootstrap mappings are XN** — `ARM_TTE_BOOT_BLOCK_UPPER` marks every bootstrap block
+   execute-never. Apple's MMU lets the kernel run anyway; MSM8996 honours XN, so `ret`
+   into the KVA `arm_init` address faulted (checkpoint 11 passed, 30 never). The `orr`
+   that sets it is gone.
+3. **The C return path kept the MMU on** — the assembly `LOADER_CHECKPOINT` macro clears
+   SCTLR.M before branching to the stub; the C `loader_jump()` does not. The stub then
+   wrote the ramoops (0x92920000, below XNU's 0x93000000+ mapping) with the MMU on and
+   faulted. The stub now clears M/C/I itself.
+4. **boot-arg parsing before `const_boot_args` exists** — `loader_jump()` calls
+   `PE_parse_boot_argn("bootcpu")`, which reads `const_boot_args`; `arm_init` fills that
+   only after its first checkpoints (30..32), so the parser read a null pointer. Guarded.
+
 ## Boot facts, measured on the phone (ramoops log)
 
 - aboot hands over in **EL1**, on **CPU0** (MPIDR_EL1 0x80000000), `x0` = device tree at **0x82800000**;
