@@ -373,6 +373,12 @@ void qcomloader_main(uint64_t dtb)
 	dt_end(&w);
 	dt_end(&w);
 
+	/* XNU's pmap_compute_max_asids() looks /defaults up unconditionally and
+	 * asserts it exists; without a pmap-max-asids property in it the kernel's
+	 * own MAX_ASIDS default is used. */
+	dt_begin(&w, "defaults");
+	dt_end(&w);
+
 	/* --- stage B2: the platform nodes, msm8996 values from soc.dtsi --- */
 	dt_begin(&w, "cpus");
 	dt_begin(&w, "cpu0");
