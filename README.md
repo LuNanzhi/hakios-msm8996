@@ -4,7 +4,7 @@
 | --- | --- |
 | Device | Xiaomi Mi 5s Plus, codename `natrium` |
 | SoC | Qualcomm Snapdragon 821 (MSM8996Pro); `soc.dtsi` |
-| State | The package passes the kernel's checks (`tools/boards.py check`, in CI on every push). Nothing has been booted on the phone yet: the boot path for this SoC is being worked out (see [notes/boot-path.md](notes/boot-path.md)). |
+| State | The package passes the kernel's checks (`tools/boards.py check`, in CI on every push). The boot path is **qcomloader** (`boot/qcomloader`), a bare-metal loader started from `fastboot boot`: on the phone it builds the Apple device tree and the boot arguments, loads XNU, jumps into it, and **XNU runs through its early init (VM, scheduler, IOKit, power management) up to the NVRAM stage**. See [Boot progress](#boot-progress-on-the-phone-qcomloader). |
 
 Nothing in the procedure writes to the phone's storage. It is started with `fastboot boot` and runs
 from RAM; a reboot brings Android back. It needs an unlocked bootloader.
@@ -13,8 +13,9 @@ from RAM; a reboot brings Android back. It needs an unlocked bootloader.
 
 | What | Feature / boot argument | State |
 | --- | --- | --- |
-| The package, checked as the kernel's build reads it | — | ✅ in CI (`tools/boards.py check`), 2026-11-28 |
-| Boot to the home screen | — | ❌ no boot path yet (no UEFI for this SoC so far) |
+| The package, checked as the kernel's build reads it | — | ✅ in CI (`tools/boards.py check`) |
+| Boot path on the phone | — | ✅ qcomloader runs, XNU reaches IOKit NVRAM init (see below) |
+| Kernel log out of a boot | — | ✅ via the ramoops console (`/sys/fs/pstore/console-ramoops-0` after `fastboot boot`) |
 | Storage, read | `platform { ufs }` | data in `soc.dtsi` (JEDEC UFS 2.0); not tried |
 | Buttons | `buttons-pmic` / `buttons=1` | data present (PMIC arbiter v5, PM8994 PON gen 1); not listed, not tried |
 | The PMIC's clock | `rtc { }` | PM8994 `rtc@6000`; section not written yet |
@@ -27,12 +28,59 @@ from RAM; a reboot brings Android back. It needs an unlocked bootloader.
 
 `tools/boards.py status natrium` on a checkout with this package lists every feature with what it still needs.
 
+## Boot progress on the phone (qcomloader)
+
+This SoC has no UEFI port, so the kernel's own loader is replaced by `boot/qcomloader`
+([notes/qcomloader.md](notes/qcomloader.md) goes through it stage by stage):
+
+- **aboot** hands over on EL1, CPU0, with the FDT at `0x82800000`; `fastboot boot qcomloader-boot.img`
+  loads the composed image (qcomloader + the XNUP payload with XNU) at `0x80080000`.
+- **stage A/B** read aboot's FDT, build XNU's `boot_args` and a small Apple-style device tree
+  (`/chosen`, `/defaults`, `/options`, `/cpus`, `/arm-io` with the GICv3, `/pram`).
+- **stage C/D** read the XNUP payload, place XNU's segments at `vmaddr + slide`
+  (slide from `physBase - KERNEL_VIRT_BASE`), patch XNU's `XNULDRST` return slot, and jump into it
+  with `x0 = boot_args`.
+- The return path: a checkpoint (or a panic) makes XNU jump back into qcomloader's stub, which
+  writes the kernel log into the ramoops console and resets the phone, so the log survives.
+
+Build and test:
+
+1. CI: `.github/workflows/qcomloader-payload.yml` (`workflow_dispatch`, input `checkpoint`) builds the
+   XNU kernel from the `msm8996-support` branch, packs the payload and produces
+   `qcomloader-boot.img` (checkpoint `0` = no stop, let the kernel boot on).
+2. On the phone: `fastboot boot qcomloader-boot.img`; a reboot brings Android back.
+3. Read the log: `cat /sys/fs/pstore/console-ramoops-0` after the phone comes back.
+
+Progress, checkpoint by checkpoint: `1` (entry) → `7`/`8` (MMU on) → `11` (common_start done) →
+`30` (arm_init, C code) → `50` (past the first kprintf) → **`0`: XNU runs its early init and
+panics at IOKit's NVRAM init** with the full kernel log (VM bootstrap, scheduler, IOKit, PMRD, AMFI
+and Sandbox policies) — about 20 s of kernel work.
+
+### MSM8996 vs. what XNU expects (fixed so far)
+
+The Kryo is ARMv8.0 (no LSE, no PAC/BTI, no PAN) and the device tree is much thinner than Apple's.
+Each of these stopped the boot until fixed (patches in the kernel repo's `kernel/patches`):
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| spins right after the MMU is on (checkpoint 8) | SCTLR read-back vs. `SCTLR_EL1_DEFAULT` mismatches on Apple-private bits → `bne .` | `bne` → `nop` |
+| `ret` into `arm_init` faults (checkpoint 30) | bootstrap block mappings are XN; Kryo honours XN | drop the `orr` that sets `ARM_TTE_BOOT_BLOCK_UPPER` |
+| checkpoint 30 returns nothing | the C `loader_jump()` keeps the MMU on, stub writes physical ramoops | stub clears MMU/D-cache/I-cache itself |
+| checkpoint 30 still hangs | `loader_jump()` parses a boot-arg before `const_boot_args` exists | guard it |
+| panic `cpu_id <= ml_get_max_cpu_number()` | DT cpu `reg` had the whole MPIDR; XNU compares the Aff0-2 mask | write the Aff0-2 part |
+| undefined instruction `d500419f` | writing `PSTATE.PAN` (ARMv8.1) | runtime check `ID_AA64MMFR1_EL1` |
+| `pmap_bootstrap` faults reading the DT (`far = dt_pa+4`) | `deviceTreeP` was physical; XNU expects the KVA | `deviceTreeP = dt_pa - slide` |
+| `pmap.c:2132` assert | DT has no `/defaults` node | add an empty `/defaults` |
+| undefined instruction `d5384268` on every context switch | reading `PSTATE.PAN` (ARMv8.1) | `__ARM_PAN_AVAILABLE__ = 0` |
+| `IOPlatformExpert.cpp:1741` assert | DT has no `/options` node (NVRAM object) | add an empty `/options` |
+| **`IONVRAMCHRPHandler creation failed`** (current) | `/chosen` has no NVRAM properties | **next**: `nvram-bank-size`/`-count`/`-current-bank` + `nvram-proxy-data` (CHRP image, as in hackios' `nvram.c`) |
+
 ## Where the values come from
 
 - `soc.dtsi`: Linux's `arch/arm64/boot/dts/qcom/msm8996.dtsi` and `msm8996pro.dtsi` (torvalds/linux), which the
   package was started from with `tools/boards.py new natrium --soc msm8996 --dts` over the merged source. The clock
-  offsets that are not in any tree are from the same tree's `drivers/clk/qcom/mmcc-msm8996.c` and
-  `gcc-msm8996.c` (`mmss_mdss_core_gdsc` 0x2304, `mmss_mdss_ahb_clk` 0x2308, `mmss_mdss_pclk0_clk` 0x2314,
+  offsets that are not in any tree are from the same tree's `drivers/clk/qcom/mmcc-msm8996.c` and `gcc-msm8996.c`
+  (`mmss_mdss_core_gdsc` 0x2304, `mmss_mdss_ahb_clk` 0x2308, `mmss_mdss_pclk0_clk` 0x2314,
   `mmss_mdss_mdp_clk` 0x231c in the MMCC at 0x8c0000, which stands in for a dispcc this SoC does not have;
   `gcc_mmss_noc_cfg_ahb_clk` 0x9008 in the GCC at 0x300000, which stands in for a `gcc_disp_ahb_clk` it does not
   have).
@@ -42,17 +90,17 @@ from RAM; a reboot brings Android back. It needs an unlocked bootloader.
 
 ## What a boot needs besides this package
 
-The kernel's repository, plus for a boot on the phone: a way to start the loader (this SoC has no port in
-Mu-Silicium, the UEFI the kernel's loader runs under; [notes/boot-path.md](notes/boot-path.md) has the options), and
-the firmware files taken from the same phone. As it is, nobody can reproduce a boot from this package and the main
-branch alone: the loader's board support (`loader { }`, `uefi { }`) is not written yet.
+A build of the kernel's repository at the `msm8996-support` branch, and the firmware files taken from the
+same phone (none are needed for the loader to run). The boot image is composed in CI; nothing on the
+phone is written.
 
 ## Notes
 
+- [notes/qcomloader.md](notes/qcomloader.md) — the bare-metal loader, stage by stage.
 - [notes/boot-path.md](notes/boot-path.md) — the boot options for the MSM8996 and what each takes.
 - [notes/values.md](notes/values.md) — where every value comes from, and what is left out on purpose
   (RPMh, EPSS/OSM, the A660 GPU, the DSI 6G backlight).
 - [notes/panel.md](notes/panel.md) — the two panels this phone was fitted with, and what the Sharp
   TD4722's backlight will need once the DSI 6G controller is driven.
 - [notes/firmware.md](notes/firmware.md) — the vendor firmware, and `pull-firmware.sh` to take it off the
-  phone (none of it is needed for a first boot, and none of it is committed).
+  phone.
