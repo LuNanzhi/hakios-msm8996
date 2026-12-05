@@ -98,6 +98,17 @@ struct payload_info {
 #define QCOMLOADER_CHECKPOINT 50
 #endif
 
+#ifndef QCOMLOADER_NATRIUM_CONSOLE
+#define QCOMLOADER_NATRIUM_CONSOLE 0
+#endif
+
+#if QCOMLOADER_NATRIUM_CONSOLE
+/* 16 KiB-aligned shadow within the reserved splash region, beyond the live RGB888 buffer. */
+#define NATRIUM_CONSOLE_PA 0x84000000u
+#define NATRIUM_CONSOLE_WIDTH 1080u
+#define NATRIUM_CONSOLE_HEIGHT 1920u
+#endif
+
 /* XNU's way back (osfmk/arm64/loader_return.c): qcomloader patches the XNULDRST slot in the
  * kernel image with this stub's address, a checkpoint number and the slide; XNU jumps here with
  * x0 = its log's physical address, x1 = length, x2 = reason. It writes the log into the ramoops
@@ -773,9 +784,22 @@ void qcomloader_main(uint64_t dtb)
 					 * (far = dt_pa + 4, translation fault). */
 					bap->deviceTreeP = dt_pa - slide;
 					bap->deviceTreeLength = dt_len;
+#if QCOMLOADER_NATRIUM_CONSOLE
+					memset((void *)(uintptr_t)NATRIUM_CONSOLE_PA, 0,
+						NATRIUM_CONSOLE_WIDTH * NATRIUM_CONSOLE_HEIGHT * 4u);
+					bap->video.v_baseAddr = NATRIUM_CONSOLE_PA;
+					bap->video.v_width = NATRIUM_CONSOLE_WIDTH;
+					bap->video.v_height = NATRIUM_CONSOLE_HEIGHT;
+					bap->video.v_rowBytes = NATRIUM_CONSOLE_WIDTH * 4;
+					bap->video.v_depth = 32;
+#endif
 					{
 						const char *xcmd = ramdisk_prop
+#if QCOMLOADER_NATRIUM_CONSOLE
+						    ? "debug=0x8 cpus=1 hv_wdt_pet=1 rd=md0 loader_return_after=90 -v console_screen=1 natrium_console=1"
+#else
 						    ? "debug=0x8 cpus=1 hv_wdt_pet=1 rd=md0 loader_return_after=90"
+#endif
 						    : "debug=0x8 cpus=1 hv_wdt_pet=1";
 
 						for (int i = 0; xcmd[i] && i < BOOT_LINE_LENGTH - 1; i++) {

@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: msm8996-support
+          ref: ce93d86a980644f6e1a7c1196be073430ecd5fe7
           path: kernel
       - name: Tools
         run: |
@@ -60,7 +60,7 @@ jobs:
           cp phone/boot/qcomloader/qcomloader-boot.img phone/boot/qcomloader/qcomloader-boot-c.img
       - name: Build qcomloader (stage D, jumps to XNU), pack the payload and the boot image
         run: |
-          EXTRA_CFLAGS="-DQCOMLOADER_BOOT_XNU=1 -DQCOMLOADER_CHECKPOINT=${{ inputs.checkpoint }}"
+          EXTRA_CFLAGS="-DQCOMLOADER_BOOT_XNU=1 -DQCOMLOADER_NATRIUM_CONSOLE=1 -DQCOMLOADER_CHECKPOINT=${{ inputs.checkpoint }}"
           export EXTRA_CFLAGS
           phone/boot/qcomloader/build.sh
           phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
