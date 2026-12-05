@@ -75,6 +75,7 @@ Kryo 是 ARMv8.0（没有 LSE、没有 PAC/BTI、没有 PAN），设备树也比
 
 ## 说明
 
+- [notes/porting-handoff.md](notes/porting-handoff.md) —— 交接文档：当前进度、GitHub API 用法、已修问题与下一步。
 - [notes/qcomloader.md](notes/qcomloader.md) —— 裸机 loader，逐阶段说明。
 - [notes/boot-path.md](notes/boot-path.md) —— MSM8996 的启动方案及各自代价。
 - [notes/values.md](notes/values.md) —— 每个值的来源，以及哪些是有意省略的（RPMh、EPSS/OSM、A660 GPU、DSI 6G 背光）。
