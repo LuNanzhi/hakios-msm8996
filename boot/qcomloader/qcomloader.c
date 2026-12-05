@@ -288,6 +288,55 @@ static void dt_end(struct dt_writer *w)
 	w->depth--;
 }
 
+/* Match the in-memory CHRP bank built by the hakios UEFI loader's nvram.c. */
+#define NVRAM_BANK_SIZE 0x2000u
+#define NVRAM_APPLE_HEADER_SIZE 0x20u
+
+static void nvram_chrp_header(uint8_t *header, uint8_t signature, uint32_t bytes,
+	const char *name)
+{
+	uint16_t blocks = bytes / 16;
+	uint16_t checksum = signature;
+
+	header[0] = signature;
+	header[2] = (uint8_t)blocks;
+	header[3] = (uint8_t)(blocks >> 8);
+	memcpy(header + 4, name, str_len(name));
+	for (unsigned int i = 2; i < 16; i++) {
+		checksum += header[i];
+	}
+	while (checksum > 0xff) {
+		checksum = (checksum & 0xff) + (checksum >> 8);
+	}
+	header[1] = (uint8_t)checksum;
+}
+
+static void dt_add_nvram(struct dt_writer *w)
+{
+	static uint8_t image[NVRAM_BANK_SIZE];
+	uint32_t lo = 1, hi = 0;
+	const uint32_t generation = 1;
+
+	memset(image, 0, sizeof(image));
+	nvram_chrp_header(image, 0x5a, NVRAM_APPLE_HEADER_SIZE, "nvram");
+	nvram_chrp_header(image + NVRAM_APPLE_HEADER_SIZE, 0x70,
+		NVRAM_BANK_SIZE - NVRAM_APPLE_HEADER_SIZE, "common");
+
+	/* The little-endian Adler-32 covers the generation field and the rest of the bank. */
+	memcpy(image + 0x14, &generation, sizeof(generation));
+	for (uint32_t i = 0x14; i < sizeof(image); i++) {
+		lo = (lo + image[i]) % 65521;
+		hi = (hi + lo) % 65521;
+	}
+	uint32_t adler = (hi << 16) | lo;
+	memcpy(image + 0x10, &adler, sizeof(adler));
+
+	dt_prop_u32(w, "nvram-bank-size", sizeof(image));
+	dt_prop_u32(w, "nvram-bank-count", 1);
+	dt_prop_u32(w, "nvram-current-bank", 0);
+	dt_prop(w, "nvram-proxy-data", image, sizeof(image));
+}
+
 /* ---- watch / log helpers ---- */
 static void arm_watchdog(void)
 {
@@ -357,6 +406,7 @@ void qcomloader_main(uint64_t dtb)
 	/* the key: the board's row in the kernel's table */
 	dt_prop_str(&w, "darwin-board", "natrium");
 	dt_prop_u32(&w, "embedded-panic-log-size", 0x80000);
+	dt_add_nvram(&w);
 	/* XNU's prng takes its seed from here (256 = 4*SHA512, as Darwin 26 asks); a deterministic
 	 * one for now: enough to boot, tools/identity.py is how a real one is made later */
 	{

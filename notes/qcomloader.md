@@ -64,6 +64,7 @@ Four bugs were found and fixed on the way (each hid the next):
 ## The data checked against the UEFI loader (what qcomloader now matches)
 
 - `/chosen/random-seed`: 256 bytes (4*SHA512), what Darwin 26's prng reads; `/chosen/embedded-panic-log-size`: 0x80000;
+- `/chosen` NVRAM properties: IOKit reported `IONVRAMCHRPHandler creation failed` after it could not find `nvram-bank-size`. The loader now supplies one 8 KiB in-memory CHRP bank with an empty `common` partition as `nvram-proxy-data`. Phone verification is pending.
 - `/pram` — the panic log region: reg = { 0xFF000000, 0x80000 } (the last 1 MiB of the window);
 - `boot_args.memSize` = win_size − 0x100000, so the panic region stays out of XNU's memory;
 - the GIC addresses: XNU computes `soc_base + reg` with `soc_base = arm-io/ranges[1]`, so
