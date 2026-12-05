@@ -9,6 +9,7 @@
  * followed by a ring of data. Identical to mtk-helio's plog_* (loader/mtkdbg.h).
  */
 #include <stdint.h>
+#include <stdbool.h>
 
 #define RAMOOPS_CONSOLE      0x92920000u   /* mem_address + records (0x92900000 + 0x20000) */
 #define RAMOOPS_CONSOLE_SIZE 0x80000u      /* console_size, from /sys/module/ramoops/parameters */
@@ -19,6 +20,8 @@
 #define WDOG_RESET      (APSS_WDOG_BASE + 0x04)
 #define WDOG_BARK       (APSS_WDOG_BASE + 0x10)
 #define WDOG_BITE       (APSS_WDOG_BASE + 0x14)
+#define WDOG_PROBE_TICKS 0x40000u
+#define WDOG_VIEW_TICKS  0xf0000u  /* about 30 seconds at 32768 Hz */
 #define GCC_MMSS_NOC_CFG_AHB_CBCR 0x00309008u
 #define MMCC_BASE                0x008c0000u
 #define MMCC_MDSS_GDSCR          0x2304u
@@ -116,12 +119,13 @@ static void plog_hex(uint64_t v, int digits)
 	}
 }
 
-static void arm_watchdog(void)
+static void arm_watchdog(uint32_t ticks)
 {
-	*(volatile uint32_t *)WDOG_BARK = 0x40000;
-	*(volatile uint32_t *)WDOG_BITE = 0x40000;
+	*(volatile uint32_t *)WDOG_BARK = ticks;
+	*(volatile uint32_t *)WDOG_BITE = ticks;
 	*(volatile uint32_t *)WDOG_RESET = 1;
 	*(volatile uint32_t *)WDOG_CTL = (*(volatile uint32_t *)WDOG_CTL) | 1u;
+	__asm__ volatile("dsb sy" ::: "memory");
 }
 
 void fbdiag_fault(uint64_t vector)
@@ -230,6 +234,7 @@ static void refresh_splash(uintptr_t ctl, uint32_t stride)
 	uint32_t words = stride * (SPLASH_HEIGHT / 4) / sizeof(*splash);
 	uint32_t irq = snapshot("DSI0 INTR CTRL BEFORE", DSI0_BASE + DSI_INTR_CTRL);
 	uint64_t start, now, freq;
+	bool completed = false;
 
 	for (uint32_t band = 0; band < 4; band++) {
 		uint32_t color = band % 2 ? 0 : UINT32_MAX;
@@ -248,12 +253,17 @@ static void refresh_splash(uintptr_t ctl, uint32_t stride)
 		uint32_t current = *(const volatile uint32_t *)(uintptr_t)(DSI0_BASE + DSI_INTR_CTRL);
 		if ((current & ~irq) & DSI_CMD_MDP_DONE) {
 			plog_puts("display: saw a new DSI0 command frame completion\n");
+			completed = true;
 			break;
 		}
 		__asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
 	} while (now - start < freq / 10);
 	snapshot("DSI0 INTR CTRL AFTER", DSI0_BASE + DSI_INTR_CTRL);
 	snapshot("DSI0 STATUS0 AFTER", DSI0_BASE + DSI_STATUS0);
+	if (completed) {
+		arm_watchdog(WDOG_VIEW_TICKS);
+		plog_puts("display: watchdog rearmed for the observation window\n");
+	}
 }
 
 static void probe_refresh(void)
@@ -334,8 +344,7 @@ void fbdiag_main(uint64_t dtb)
 
 	plog_puts("arming the watchdog; read /sys/fs/pstore/console-ramoops-0 after the reboot\n");
 
-	arm_watchdog();
-	__asm__ volatile("dsb sy" ::: "memory");
+	arm_watchdog(WDOG_PROBE_TICKS);
 	probe_display();
 
 	for (;;) {

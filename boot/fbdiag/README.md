@@ -12,6 +12,10 @@ records the route, source geometry and the DSI status before and after the refre
 The phone reported `CTL OP=0x00021f20` for DSI0. The route check matches the documented mode and
 interface fields and accepts the additional firmware-set bits seen in that value.
 
+On the phone, VIG0 sourced the splash at `0x83401000` with a 3240-byte stride. The MDP start
+signal produced a new DSI0 command-frame completion. After that completion, the probe rearms
+the watchdog for an approximately 30-second window to observe the panel.
+
 ## Build
 
 ```sh
