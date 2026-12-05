@@ -1,13 +1,13 @@
-# fbdiag — natrium display register probe
+# fbdiag — natrium command-mode refresh probe
 
-On natrium, the preceding splash test wrote four black and white bands at `0x83401000` and read them
-back successfully while the screen remained black. This probe records the display hardware state
-directly after aboot has handed over.
+On natrium, the splash test wrote and read back four bands at `0x83401000` while the screen remained
+black. A register snapshot showed the MDSS power domain and clock branches on, DSI0 in command mode,
+and its lanes in stop state when idle.
 
-The probe arms the APPS watchdog and reads the GCC upstream clock, MMCC power domains and branches,
-then the DSI0 controller. An unavailable upstream clock or power domain stops reads farther down the
-chain. Each register address is recorded in ramoops before the read, and an exception logs ESR and FAR.
-The only hardware register writes are to the APPS watchdog, which returns the phone to Android.
+This probe arms the APPS watchdog, checks the clock gates, and looks for a single MDP5 command-mode
+controller feeding DSI0. With a single active pipe sourcing a 1080×1920 packed image from the verified
+splash address, it draws four bands and signals that controller's `START` register once. The log
+records the route, source geometry and the DSI status before and after the refresh attempt.
 
 ## Build
 

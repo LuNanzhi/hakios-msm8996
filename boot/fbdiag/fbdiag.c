@@ -3,7 +3,7 @@
  * zone (0x92920000 on this phone's LineageOS), arm the APPS watchdog, and let the reset
  * bring LineageOS back. The log then shows up as /sys/fs/pstore/console-ramoops-0.
  *
- * Snapshot the display clocks, power domain and DSI0 state left by aboot.
+ * Test whether the command-mode display pipeline left by aboot can refresh.
  *
  * Zone layout (Linux's persistent_ram / ramoops): a 12-byte header (sig "DBGC", start, size)
  * followed by a ring of data. Identical to mtk-helio's plog_* (loader/mtkdbg.h).
@@ -42,6 +42,25 @@
 #define DSI_TRIG_CTRL            0x084u
 #define DSI_LANE_STATUS          0x0a8u
 #define DSI_CLK_STATUS           0x120u
+#define DSI_INTR_CTRL            0x110u
+#define DSI_CMD_MDP_DONE         (1u << 8)
+
+#define MDP_BASE                 0x00901000u
+#define MDP_HW_VERSION           0x000u
+#define MDP_DISP_INTF_SEL        0x004u
+#define MDP_SPLIT_DISPLAY        0x2f4u
+#define MDP_CTL_OP               0x014u
+#define MDP_CTL_START            0x01cu
+#define MDP_CTL_CMD_DSI0         ((1u << 17) | (2u << 4))
+#define MDP_PIPE_SRC_IMG_SIZE    0x004u
+#define MDP_PIPE_SRC_XY          0x008u
+#define MDP_PIPE_SRC0_ADDR       0x014u
+#define MDP_PIPE_SRC_STRIDE_A    0x024u
+#define MDP_PIPE_SRC_FORMAT      0x030u
+#define MDP_PIPE_SRC_OP_MODE     0x038u
+#define SPLASH_BASE              0x83401000u
+#define SPLASH_WIDTH             1080u
+#define SPLASH_HEIGHT            1920u
 
 struct ramoops_hdr {
 	uint32_t sig;
@@ -135,6 +154,123 @@ static uint32_t snapshot(const char *name, uintptr_t address)
 	return value;
 }
 
+static uintptr_t find_display_ctl(void)
+{
+	uintptr_t found = 0;
+
+	for (uintptr_t ctl = MDP_BASE + 0x1000; ctl <= MDP_BASE + 0x1800; ctl += 0x200) {
+		if (snapshot("MDP CTL OP", ctl + MDP_CTL_OP) == MDP_CTL_CMD_DSI0) {
+			if (found) {
+				return 0;
+			}
+			found = ctl;
+		}
+	}
+	return found;
+}
+
+static uintptr_t find_source_pipe(uintptr_t ctl)
+{
+	static const uint8_t layer_reg[] = {0x00, 0x04, 0x08, 0x0c, 0x10, 0x24};
+	static const struct {
+		uint8_t shift;
+		uint32_t offset;
+	} pipes[] = {
+		{0, 0x04000}, {3, 0x06000}, {6, 0x08000}, {26, 0x0a000},
+		{9, 0x14000}, {12, 0x16000}, {15, 0x18000}, {29, 0x1a000},
+		{18, 0x24000}, {21, 0x26000},
+	};
+	uintptr_t found = 0;
+
+	for (unsigned int lm = 0; lm < sizeof(layer_reg); lm++) {
+		uint32_t layer = snapshot("MDP CTL LAYER", ctl + layer_reg[lm]);
+		uint32_t ext = snapshot("MDP CTL LAYER EXT", ctl + 0x40 + 4 * lm);
+
+		/* An extended stage, cursor or second source is outside this probe. */
+		if (ext || (layer & (1u << 25))) {
+			return 0;
+		}
+		for (unsigned int i = 0; i < sizeof(pipes) / sizeof(pipes[0]); i++) {
+			if ((layer >> pipes[i].shift) & 7u) {
+				if (found) {
+					return 0;
+				}
+				found = MDP_BASE + pipes[i].offset;
+			}
+		}
+	}
+	return found;
+}
+
+static uint32_t splash_stride(uintptr_t pipe)
+{
+	uint32_t addr = snapshot("MDP PIPE SRC0", pipe + MDP_PIPE_SRC0_ADDR);
+	uint32_t size = snapshot("MDP PIPE SRC IMG SIZE", pipe + MDP_PIPE_SRC_IMG_SIZE);
+	uint32_t xy = snapshot("MDP PIPE SRC XY", pipe + MDP_PIPE_SRC_XY);
+	uint32_t stride = snapshot("MDP PIPE SRC STRIDE A", pipe + MDP_PIPE_SRC_STRIDE_A);
+	uint32_t format = snapshot("MDP PIPE SRC FORMAT", pipe + MDP_PIPE_SRC_FORMAT);
+	uint32_t mode = snapshot("MDP PIPE SRC OP MODE", pipe + MDP_PIPE_SRC_OP_MODE);
+	uint32_t cpp = ((format >> 9) & 3u) + 1;
+
+	if (addr != SPLASH_BASE || size != (SPLASH_HEIGHT << 16 | SPLASH_WIDTH) || xy ||
+	    (format & (3u << 19)) || (mode & 1u) ||
+	    (cpp != 3 && cpp != 4) || stride != SPLASH_WIDTH * cpp) {
+		return 0;
+	}
+	return stride;
+}
+
+static void refresh_splash(uintptr_t ctl, uint32_t stride)
+{
+	volatile uint32_t *splash = (volatile uint32_t *)(uintptr_t)SPLASH_BASE;
+	uint32_t words = stride * (SPLASH_HEIGHT / 4) / sizeof(*splash);
+	uint32_t irq = snapshot("DSI0 INTR CTRL BEFORE", DSI0_BASE + DSI_INTR_CTRL);
+	uint64_t start, now, freq;
+
+	for (uint32_t band = 0; band < 4; band++) {
+		uint32_t color = band % 2 ? 0 : UINT32_MAX;
+		for (uint32_t i = 0; i < words; i++) {
+			splash[band * words + i] = color;
+		}
+	}
+	__asm__ volatile("dsb sy" ::: "memory");
+	plog_puts("display: writing MDP CTL START @");
+	plog_hex(ctl + MDP_CTL_START, 8);
+	plog_putc('\n');
+	*(volatile uint32_t *)(ctl + MDP_CTL_START) = 1;
+	__asm__ volatile("dsb sy" ::: "memory");
+	__asm__ volatile("mrs %0, cntpct_el0; mrs %1, cntfrq_el0" : "=r"(start), "=r"(freq));
+	do {
+		uint32_t current = *(const volatile uint32_t *)(uintptr_t)(DSI0_BASE + DSI_INTR_CTRL);
+		if ((current & ~irq) & DSI_CMD_MDP_DONE) {
+			plog_puts("display: saw a new DSI0 command frame completion\n");
+			break;
+		}
+		__asm__ volatile("mrs %0, cntpct_el0" : "=r"(now));
+	} while (now - start < freq / 10);
+	snapshot("DSI0 INTR CTRL AFTER", DSI0_BASE + DSI_INTR_CTRL);
+	snapshot("DSI0 STATUS0 AFTER", DSI0_BASE + DSI_STATUS0);
+}
+
+static void probe_refresh(void)
+{
+	uint32_t version = snapshot("MDP HW VERSION", MDP_BASE + MDP_HW_VERSION);
+	uint32_t intf = snapshot("MDP DISP INTF SEL", MDP_BASE + MDP_DISP_INTF_SEL);
+	uint32_t split = snapshot("MDP SPLIT DISPLAY", MDP_BASE + MDP_SPLIT_DISPLAY);
+	if ((version >> 16) != 0x1007 || ((intf >> 8) & 0xffu) != 1 || split) {
+		plog_puts("display: expected a single MSM8996 MDP5 interface routed to DSI0\n");
+		return;
+	}
+	uintptr_t ctl = find_display_ctl();
+	uintptr_t pipe = ctl ? find_source_pipe(ctl) : 0;
+	uint32_t stride = pipe ? splash_stride(pipe) : 0;
+	if (!stride) {
+		plog_puts("display: could not confirm the active splash pipe; skipping refresh\n");
+		return;
+	}
+	refresh_splash(ctl, stride);
+}
+
 static void probe_display(void)
 {
 	uint32_t gcc = snapshot("GCC MMSS NOC CFG AHB", GCC_MMSS_NOC_CFG_AHB_CBCR);
@@ -149,7 +285,7 @@ static void probe_display(void)
 	uint32_t ahb = snapshot("MMCC MDSS AHB", MMCC_BASE + MMCC_MDSS_AHB_CBCR);
 	snapshot("MMCC MDSS AXI", MMCC_BASE + MMCC_MDSS_AXI_CBCR);
 	snapshot("MMCC MDSS PCLK0", MMCC_BASE + MMCC_MDSS_PCLK0_CBCR);
-	snapshot("MMCC MDSS MDP", MMCC_BASE + MMCC_MDSS_MDP_CBCR);
+	uint32_t mdp = snapshot("MMCC MDSS MDP", MMCC_BASE + MMCC_MDSS_MDP_CBCR);
 	snapshot("MMCC MDSS BYTE0", MMCC_BASE + MMCC_MDSS_BYTE0_CBCR);
 	snapshot("MMCC MDSS ESC0", MMCC_BASE + MMCC_MDSS_ESC0_CBCR);
 	if (!(gdsc & GDSC_POWER_ON) || (ahb & CBCR_OFF)) {
@@ -157,12 +293,16 @@ static void probe_display(void)
 		return;
 	}
 	snapshot("DSI0 HW VERSION", DSI0_BASE + DSI_HW_VERSION);
-	snapshot("DSI0 CTRL", DSI0_BASE + DSI_CTRL);
-	snapshot("DSI0 STATUS0", DSI0_BASE + DSI_STATUS0);
+	uint32_t dsi = snapshot("DSI0 CTRL", DSI0_BASE + DSI_CTRL);
+	uint32_t status = snapshot("DSI0 STATUS0", DSI0_BASE + DSI_STATUS0);
 	snapshot("DSI0 TRIG CTRL", DSI0_BASE + DSI_TRIG_CTRL);
 	snapshot("DSI0 LANE STATUS", DSI0_BASE + DSI_LANE_STATUS);
 	snapshot("DSI0 CLK STATUS", DSI0_BASE + DSI_CLK_STATUS);
-	plog_puts("display: snapshot complete\n");
+	if ((mdp & CBCR_OFF) || (dsi & 7u) != 5 || status) {
+		plog_puts("display: MDP clock off or DSI0 not idle in command mode; skipping refresh\n");
+		return;
+	}
+	probe_refresh();
 }
 
 void fbdiag_main(uint64_t dtb)
