@@ -52,6 +52,8 @@
 #define MDP_CTL_OP               0x014u
 #define MDP_CTL_START            0x01cu
 #define MDP_CTL_CMD_DSI0         ((1u << 17) | (2u << 4))
+/* CTL OP: writeback mode, interface, command mode, 3D packing enable and format. */
+#define MDP_CTL_ROUTE_MASK       (0x0fu | (7u << 4) | (1u << 17) | (7u << 19))
 #define MDP_PIPE_SRC_IMG_SIZE    0x004u
 #define MDP_PIPE_SRC_XY          0x008u
 #define MDP_PIPE_SRC0_ADDR       0x014u
@@ -159,7 +161,9 @@ static uintptr_t find_display_ctl(void)
 	uintptr_t found = 0;
 
 	for (uintptr_t ctl = MDP_BASE + 0x1000; ctl <= MDP_BASE + 0x1800; ctl += 0x200) {
-		if (snapshot("MDP CTL OP", ctl + MDP_CTL_OP) == MDP_CTL_CMD_DSI0) {
+		uint32_t op = snapshot("MDP CTL OP", ctl + MDP_CTL_OP);
+
+		if ((op & MDP_CTL_ROUTE_MASK) == MDP_CTL_CMD_DSI0) {
 			if (found) {
 				return 0;
 			}

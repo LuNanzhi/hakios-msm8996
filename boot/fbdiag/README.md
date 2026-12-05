@@ -9,6 +9,9 @@ controller feeding DSI0. With a single active pipe sourcing a 1080×1920 packed 
 splash address, it draws four bands and signals that controller's `START` register once. The log
 records the route, source geometry and the DSI status before and after the refresh attempt.
 
+The phone reported `CTL OP=0x00021f20` for DSI0. The route check matches the documented mode and
+interface fields and accepts the additional firmware-set bits seen in that value.
+
 ## Build
 
 ```sh
