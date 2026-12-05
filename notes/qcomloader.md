@@ -72,7 +72,7 @@ Four bugs were found and fixed on the way (each hid the next):
 - `boot_args.memSize` = win_size − 0x100000, so the panic region stays out of XNU's memory;
 - the GIC addresses: XNU computes `soc_base + reg` with `soc_base = arm-io/ranges[1]`, so
   0x400000 + 0x97c0000 = 0x9bc0000 (distributor) and 0x400000 + 0x9800000 = 0x9c00000 (redistributors);
-- `boot_args.commandLine` = `debug=0x8 cpus=1 hv_wdt_pet=1` (no `serial=` without a UART, as the UEFI loader).
+- The default boot uses `cpus=1`. The SMP build requests up to four processors using the natrium affinities `0x0`, `0x1`, `0x100`, and `0x101`. The loader logs PSCI affinity status, excludes cores already on or starting, and gives the kernel one `/cpus` node per eligible core. The XNU PSCI driver starts the secondaries.
 
 ## Building and running
 

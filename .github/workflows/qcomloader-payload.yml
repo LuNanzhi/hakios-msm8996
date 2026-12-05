@@ -8,6 +8,15 @@ on:
         description: 'XNU checkpoint to stop at (1, 2, 3, 7, 30, 50; 0 = none)'
         required: false
         default: '50'
+      cpu_limit:
+        description: 'Maximum CPUs advertised to XNU'
+        type: choice
+        required: true
+        default: '1'
+        options:
+          - '1'
+          - '2'
+          - '4'
 
 permissions:
   contents: read
@@ -60,14 +69,14 @@ jobs:
           cp phone/boot/qcomloader/qcomloader-boot.img phone/boot/qcomloader/qcomloader-boot-c.img
       - name: Build qcomloader (stage D, jumps to XNU), pack the payload and the boot image
         run: |
-          EXTRA_CFLAGS="-DQCOMLOADER_BOOT_XNU=1 -DQCOMLOADER_NATRIUM_CONSOLE=1 -DQCOMLOADER_CHECKPOINT=${{ inputs.checkpoint }}"
+          EXTRA_CFLAGS="-DQCOMLOADER_BOOT_XNU=1 -DQCOMLOADER_NATRIUM_CONSOLE=1 -DQCOMLOADER_CPU_LIMIT=${{ inputs.cpu_limit }} -DQCOMLOADER_CHECKPOINT=${{ inputs.checkpoint }}"
           export EXTRA_CFLAGS
           phone/boot/qcomloader/build.sh
           phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
       - name: Keep the boot images
         uses: actions/upload-artifact@v4
         with:
-          name: qcomloader-payload-boot-cp${{ inputs.checkpoint }}
+          name: qcomloader-payload-boot-cp${{ inputs.checkpoint }}-cpu${{ inputs.cpu_limit }}
           path: |
             phone/boot/qcomloader/qcomloader-boot-c.img
             phone/boot/qcomloader/qcomloader-boot.img

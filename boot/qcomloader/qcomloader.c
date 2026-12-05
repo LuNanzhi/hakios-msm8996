@@ -98,6 +98,13 @@ struct payload_info {
 #define QCOMLOADER_CHECKPOINT 50
 #endif
 
+#ifndef QCOMLOADER_CPU_LIMIT
+#define QCOMLOADER_CPU_LIMIT 1
+#endif
+#if QCOMLOADER_CPU_LIMIT < 1 || QCOMLOADER_CPU_LIMIT > 4
+#error "QCOMLOADER_CPU_LIMIT must be between 1 and 4"
+#endif
+
 #ifndef QCOMLOADER_NATRIUM_CONSOLE
 #define QCOMLOADER_NATRIUM_CONSOLE 0
 #endif
@@ -366,6 +373,68 @@ static void arm_watchdog(void)
 	*(volatile uint32_t *)WDOG_CTL = (*(volatile uint32_t *)WDOG_CTL) | 1u;
 }
 
+#if QCOMLOADER_CPU_LIMIT > 1
+static int32_t psci_affinity_info(uint32_t mpidr)
+{
+	register uint64_t arg0 __asm__("x0") = 0xc4000004u; /* PSCI AFFINITY_INFO (SMC64) */
+	register uint64_t arg1 __asm__("x1") = mpidr;
+	register uint64_t arg2 __asm__("x2") = 0; /* Aff0: query the core, not its cluster. */
+	register uint64_t arg3 __asm__("x3") = 0;
+
+	__asm__ volatile("smc #0" : "+r"(arg0), "+r"(arg1), "+r"(arg2), "+r"(arg3)
+	    : : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+	    "x14", "x15", "x16", "x17", "cc", "memory");
+	return (int32_t)arg0;
+}
+#endif
+
+static unsigned int natrium_cpu_list(uint32_t cpu_ids[4], uint64_t boot_mpidr)
+{
+	unsigned int count = 1;
+	/* XNU's reg values contain MPIDR Aff0/Aff1/Aff2, without the other bits. */
+	cpu_ids[0] = boot_mpidr & 0xffffffu;
+
+#if QCOMLOADER_CPU_LIMIT > 1
+	/* Two clusters of two Kryo cores, in the order of platform/core-mpidrs. */
+	static const uint32_t candidates[] = {0, 1, 0x100, 0x101};
+	for (unsigned int i = 0; i < sizeof(candidates) / sizeof(candidates[0]) &&
+	    count < QCOMLOADER_CPU_LIMIT; i++) {
+		uint32_t candidate = candidates[i];
+		if (candidate == cpu_ids[0]) {
+			continue;
+		}
+		plog_puts("psci: AFFINITY_INFO MPIDR=0x");
+		plog_hex(candidate, 6);
+		plog_puts(" status=");
+		int32_t state = psci_affinity_info(candidate);
+		if (state < 0) {
+			plog_putc('-');
+		}
+		plog_dec(state < 0 ? -(int64_t)state : state);
+		plog_putc('\n');
+		/* OFF or NOT_SUPPORTED, the same policy as the hakios UEFI loader. */
+		if (state == 1 || state == -1) {
+			cpu_ids[count++] = candidate;
+		}
+	}
+#endif
+	return count;
+}
+
+static void set_boot_command_line(struct boot_args *args, unsigned int cpu_count, const char *suffix)
+{
+	const char prefix[] = "debug=0x8 cpus=";
+	char *dest = args->commandLine;
+	uint32_t length = sizeof(prefix) - 1;
+
+	memcpy(dest, prefix, length);
+	dest[length++] = '0' + cpu_count;
+	for (uint32_t i = 0; suffix[i] && length < BOOT_LINE_LENGTH - 1; i++) {
+		dest[length++] = suffix[i];
+	}
+	dest[length] = 0;
+}
+
 static struct payload_info read_payload(const struct payload_header *header)
 {
 	struct payload_info info = {0};
@@ -408,7 +477,6 @@ void qcomloader_main(uint64_t dtb)
 	static struct boot_args ba;
 	char *p = (char *)&ba;
 	struct dt_writer w = { .base = dt_buf, .cur = dt_buf, .end = dt_buf + sizeof(dt_buf), .depth = 0 };
-	const char *cmd = "debug=0x8 cpus=1";
 	const struct payload_header *payload =
 		(const struct payload_header *)(uintptr_t)(QCOMLOADER_BASE + PAYLOAD_OFFSET);
 	struct payload_info info = read_payload(payload);
@@ -424,6 +492,17 @@ void qcomloader_main(uint64_t dtb)
 	plog_reset();
 	plog_puts("qcomloader stage A+B1: aboot dtb, boot_args, the Apple device tree\n");
 
+#if QCOMLOADER_CPU_LIMIT > 1
+	/* Recover a log even if firmware stalls during the affinity queries. */
+	*(volatile uint32_t *)WDOG_BARK = 0x80000;
+	*(volatile uint32_t *)WDOG_BITE = 0x80000;
+	*(volatile uint32_t *)WDOG_RESET = 1;
+	*(volatile uint32_t *)WDOG_CTL |= 1u;
+	__asm__ volatile("dsb sy" ::: "memory");
+#endif
+	uint32_t cpu_ids[4];
+	unsigned int cpu_count = natrium_cpu_list(cpu_ids, mpidr);
+
 	/* --- stage A: aboot's device tree and boot_args --- */
 	plog_puts("fdt: magic=");
 	plog_hex(magic, 8);
@@ -438,9 +517,7 @@ void qcomloader_main(uint64_t dtb)
 	ba.version = 2;
 	ba.memSize = 0x80000000u;
 	ba.memSizeActual = 0x80000000u;
-	for (int i = 0; cmd[i] && i < BOOT_LINE_LENGTH - 1; i++) {
-		ba.commandLine[i] = cmd[i];
-	}
+	set_boot_command_line(&ba, cpu_count, "");
 
 	/* --- stage B1: the Apple device tree --- */
 	dt_begin(&w, "device-tree");
@@ -506,22 +583,22 @@ void qcomloader_main(uint64_t dtb)
 
 	/* --- stage B2: the platform nodes, msm8996 values from soc.dtsi --- */
 	dt_begin(&w, "cpus");
-	dt_begin(&w, "cpu0");
-	dt_prop_str(&w, "device_type", "cpu");
-	dt_prop_str(&w, "state", "running");
-	/* XNU's ml_get_cpu_number() masks the phys id down to MPIDR Aff0/Aff1/Aff2,
-	 * so the dt's "reg" must be that part (0 for the boot core), not the whole
-	 * MPIDR (0x80000000): otherwise it never matches and cpu_init()'s
-	 * ml_get_cpu_number_local() panics (cpu_id = -1). */
-	dt_prop_u32(&w, "reg", (uint32_t)mpidr & 0xFFFFFFu);
-	dt_prop_u32(&w, "cpu-id", 0);
-	dt_prop_u64(&w, "timebase-frequency", cntfrq);
-	dt_prop_u64(&w, "fixed-frequency", cntfrq);
-	dt_prop_u64(&w, "clock-frequency", 1800000000ULL);
-	dt_prop_u64(&w, "bus-frequency", 100000000ULL);
-	dt_prop_u64(&w, "memory-frequency", 100000000ULL);
-	dt_prop_u64(&w, "peripheral-frequency", 24000000ULL);
-	dt_end(&w);
+	for (unsigned int i = 0; i < cpu_count; i++) {
+		const char name[] = {'c', 'p', 'u', '0' + i, 0};
+
+		dt_begin(&w, name);
+		dt_prop_str(&w, "device_type", "cpu");
+		dt_prop_str(&w, "state", i == 0 ? "running" : "waiting");
+		dt_prop_u32(&w, "reg", cpu_ids[i]);
+		dt_prop_u32(&w, "cpu-id", i);
+		dt_prop_u64(&w, "timebase-frequency", cntfrq);
+		dt_prop_u64(&w, "fixed-frequency", cntfrq);
+		dt_prop_u64(&w, "clock-frequency", 1800000000ULL);
+		dt_prop_u64(&w, "bus-frequency", 100000000ULL);
+		dt_prop_u64(&w, "memory-frequency", 100000000ULL);
+		dt_prop_u64(&w, "peripheral-frequency", 24000000ULL);
+		dt_end(&w);
+	}
 	dt_end(&w);
 
 	dt_begin(&w, "arm-io");
@@ -794,17 +871,14 @@ void qcomloader_main(uint64_t dtb)
 					bap->video.v_depth = 32;
 #endif
 					{
-						const char *xcmd = ramdisk_prop
+						const char *suffix = ramdisk_prop
 #if QCOMLOADER_NATRIUM_CONSOLE
-						    ? "debug=0x8 cpus=1 hv_wdt_pet=1 rd=md0 loader_return_after=90 -v console_screen=1 natrium_console=1"
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=90 -v console_screen=1 natrium_console=1"
 #else
-						    ? "debug=0x8 cpus=1 hv_wdt_pet=1 rd=md0 loader_return_after=90"
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=90"
 #endif
-						    : "debug=0x8 cpus=1 hv_wdt_pet=1";
-
-						for (int i = 0; xcmd[i] && i < BOOT_LINE_LENGTH - 1; i++) {
-							bap->commandLine[i] = xcmd[i];
-						}
+						    : " hv_wdt_pet=1";
+						set_boot_command_line(bap, cpu_count, suffix);
 					}
 				}
 				/* a long watchdog: XNU's hv_wdt_pet takes it over once it runs */
