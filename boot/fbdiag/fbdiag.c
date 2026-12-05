@@ -3,7 +3,7 @@
  * zone (0x92920000 on this phone's LineageOS), arm the APPS watchdog, and let the reset
  * bring LineageOS back. The log then shows up as /sys/fs/pstore/console-ramoops-0.
  *
- * Test the continuous-splash DRAM buffer without reprogramming MDSS or DSI.
+ * Snapshot the display clocks, power domain and DSI0 state left by aboot.
  *
  * Zone layout (Linux's persistent_ram / ramoops): a 12-byte header (sig "DBGC", start, size)
  * followed by a ring of data. Identical to mtk-helio's plog_* (loader/mtkdbg.h).
@@ -19,9 +19,29 @@
 #define WDOG_RESET      (APSS_WDOG_BASE + 0x04)
 #define WDOG_BARK       (APSS_WDOG_BASE + 0x10)
 #define WDOG_BITE       (APSS_WDOG_BASE + 0x14)
-#define SPLASH_BASE     0x83401000u  /* cont_splash_mem, after the DFPS data page */
-#define SPLASH_BAND     (1080u * 480u * 3u)
-#define SPLASH_BANDS    4u
+#define GCC_MMSS_NOC_CFG_AHB_CBCR 0x00309008u
+#define MMCC_BASE                0x008c0000u
+#define MMCC_MDSS_GDSCR          0x2304u
+#define MMCC_MDSS_AHB_CBCR       0x2308u
+#define MMCC_MDSS_AXI_CBCR       0x2310u
+#define MMCC_MDSS_PCLK0_CBCR     0x2314u
+#define MMCC_MDSS_MDP_CBCR       0x231cu
+#define MMCC_MDSS_BYTE0_CBCR     0x233cu
+#define MMCC_MDSS_ESC0_CBCR      0x2344u
+#define MMCC_MMAGIC_MDSS_GDSCR   0x247cu
+#define MMCC_MMAGIC_MDSS_HW_CTRL 0x2480u
+#define CBCR_ENABLE              (1u << 0)
+#define CBCR_OFF                 (1u << 31)
+#define GDSC_POWER_ON            (1u << 31)
+
+#define DSI0_BASE                0x00994000u
+#define DSI_HW_VERSION           0x000u
+/* On 6G hardware the version register precedes the controller registers. */
+#define DSI_CTRL                 0x004u
+#define DSI_STATUS0              0x008u
+#define DSI_TRIG_CTRL            0x084u
+#define DSI_LANE_STATUS          0x0a8u
+#define DSI_CLK_STATUS           0x120u
 
 struct ramoops_hdr {
 	uint32_t sig;
@@ -102,33 +122,47 @@ void fbdiag_fault(uint64_t vector)
 	plog_putc('\n');
 }
 
-static void probe_splash(void)
+static uint32_t snapshot(const char *name, uintptr_t address)
 {
-	volatile uint32_t *splash = (volatile uint32_t *)(uintptr_t)SPLASH_BASE;
-	const uint32_t words_per_band = SPLASH_BAND / sizeof(*splash);
-
-	plog_puts("splash: reading 0x83401000\n");
-	uint32_t initial = splash[0];
-	plog_puts("splash: initial word=");
-	plog_hex(initial, 8);
+	plog_puts("display: ");
+	plog_puts(name);
+	plog_puts(" @");
+	plog_hex(address, 8);
+	plog_puts(" = ");
+	uint32_t value = *(const volatile uint32_t *)address;
+	plog_hex(value, 8);
 	plog_putc('\n');
-	for (uint32_t band = 0; band < SPLASH_BANDS; band++) {
-		uint32_t offset = band * words_per_band;
-		uint32_t color = band % 2 ? 0 : UINT32_MAX;
+	return value;
+}
 
-		plog_puts("splash: writing band ");
-		plog_hex(band, 1);
-		plog_putc('\n');
-		for (uint32_t i = 0; i < words_per_band; i++) {
-			splash[offset + i] = color;
-		}
-		__asm__ volatile("dsb sy" ::: "memory");
-		if (splash[offset] != color || splash[offset + words_per_band - 1] != color) {
-			plog_puts("splash: readback mismatch\n");
-			return;
-		}
+static void probe_display(void)
+{
+	uint32_t gcc = snapshot("GCC MMSS NOC CFG AHB", GCC_MMSS_NOC_CFG_AHB_CBCR);
+	if (!(gcc & CBCR_ENABLE)) {
+		plog_puts("display: upstream clock disabled; skipping MMCC and DSI0\n");
+		return;
 	}
-	plog_puts("splash: all bands written and read back\n");
+
+	snapshot("MMCC MMAGIC MDSS GDSCR", MMCC_BASE + MMCC_MMAGIC_MDSS_GDSCR);
+	snapshot("MMCC MMAGIC MDSS HW CTRL", MMCC_BASE + MMCC_MMAGIC_MDSS_HW_CTRL);
+	uint32_t gdsc = snapshot("MMCC MDSS GDSCR", MMCC_BASE + MMCC_MDSS_GDSCR);
+	uint32_t ahb = snapshot("MMCC MDSS AHB", MMCC_BASE + MMCC_MDSS_AHB_CBCR);
+	snapshot("MMCC MDSS AXI", MMCC_BASE + MMCC_MDSS_AXI_CBCR);
+	snapshot("MMCC MDSS PCLK0", MMCC_BASE + MMCC_MDSS_PCLK0_CBCR);
+	snapshot("MMCC MDSS MDP", MMCC_BASE + MMCC_MDSS_MDP_CBCR);
+	snapshot("MMCC MDSS BYTE0", MMCC_BASE + MMCC_MDSS_BYTE0_CBCR);
+	snapshot("MMCC MDSS ESC0", MMCC_BASE + MMCC_MDSS_ESC0_CBCR);
+	if (!(gdsc & GDSC_POWER_ON) || (ahb & CBCR_OFF)) {
+		plog_puts("display: MDSS power or AHB clock off; skipping DSI0\n");
+		return;
+	}
+	snapshot("DSI0 HW VERSION", DSI0_BASE + DSI_HW_VERSION);
+	snapshot("DSI0 CTRL", DSI0_BASE + DSI_CTRL);
+	snapshot("DSI0 STATUS0", DSI0_BASE + DSI_STATUS0);
+	snapshot("DSI0 TRIG CTRL", DSI0_BASE + DSI_TRIG_CTRL);
+	snapshot("DSI0 LANE STATUS", DSI0_BASE + DSI_LANE_STATUS);
+	snapshot("DSI0 CLK STATUS", DSI0_BASE + DSI_CLK_STATUS);
+	plog_puts("display: snapshot complete\n");
 }
 
 void fbdiag_main(uint64_t dtb)
@@ -158,7 +192,7 @@ void fbdiag_main(uint64_t dtb)
 
 	arm_watchdog();
 	__asm__ volatile("dsb sy" ::: "memory");
-	probe_splash();
+	probe_display();
 
 	for (;;) {
 		__asm__ volatile("wfe");

@@ -1,7 +1,7 @@
 /*
  * Entry for fbdiag: a bare-metal probe of the msm8996 display path, booted by the phone's aboot
  * as a Linux arm64 Image (MMU and caches off, x0 = aboot's device tree). It tests
- * the continuous-splash buffer and leaves its results in ramoops.
+ * display register state and leaves its results in ramoops.
  *
  * Load address: aboot ignores the boot image's addresses (ABOOT_IGNORE_BOOT_HEADER_ADDRS) and puts
  * the 64-bit kernel at 0x80080000 — the arm64 Image base 0x80000000 + the standard text_offset

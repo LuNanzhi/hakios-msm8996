@@ -1,13 +1,13 @@
-# fbdiag — natrium continuous-splash probe
+# fbdiag — natrium display register probe
 
-The probe boots directly from aboot with the MMU and caches off. It arms the APPS watchdog, then writes
-four alternating white and black bands to the first 6,220,800 bytes of the splash buffer at `0x83401000`.
-The watchdog returns the phone to Android. The DFPS parameter page at `0x83400000` belongs to a separate
-reserved-memory node. The original board test used that address ([boot test](../../notes/boot-test.md)).
+On natrium, the preceding splash test wrote four black and white bands at `0x83401000` and read them
+back successfully while the screen remained black. This probe records the display hardware state
+directly after aboot has handed over.
 
-A visible pattern demonstrates scanout during `fastboot boot`. Successful memory readback with no
-visible pattern establishes only that the buffer is accessible. The probe leaves MDSS and DSI registers
-alone. Its ramoops log records the initial word, each band, readback, and any exception syndrome.
+The probe arms the APPS watchdog and reads the GCC upstream clock, MMCC power domains and branches,
+then the DSI0 controller. An unavailable upstream clock or power domain stops reads farther down the
+chain. Each register address is recorded in ramoops before the read, and an exception logs ESR and FAR.
+The only hardware register writes are to the APPS watchdog, which returns the phone to Android.
 
 ## Build
 
@@ -22,5 +22,5 @@ boot/fbdiag/build.sh        # needs clang and lld (aarch64); writes boot/fbdiag/
 ## Run it
 
 `boot/fbdiag/make-boot.sh` packs the probe, and the `fbdiag` GitHub workflow uploads the boot image.
-Run `fastboot boot fbdiag-boot.img`, watch for the pattern, and read
+Run `fastboot boot fbdiag-boot.img` and read
 `/sys/fs/pstore/console-ramoops-0` after Android has restarted.
