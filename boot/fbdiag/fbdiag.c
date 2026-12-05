@@ -3,8 +3,7 @@
  * zone (0x92920000 on this phone's LineageOS), arm the APPS watchdog, and let the reset
  * bring LineageOS back. The log then shows up as /sys/fs/pstore/console-ramoops-0.
  *
- * Nothing is written to the phone's storage; nothing touches the panel (the framebuffer
- * write hangs with the MMU off). The ramoops zone is the debug channel that needs no UART.
+ * Test the continuous-splash DRAM buffer without reprogramming MDSS or DSI.
  *
  * Zone layout (Linux's persistent_ram / ramoops): a 12-byte header (sig "DBGC", start, size)
  * followed by a ring of data. Identical to mtk-helio's plog_* (loader/mtkdbg.h).
@@ -20,6 +19,9 @@
 #define WDOG_RESET      (APSS_WDOG_BASE + 0x04)
 #define WDOG_BARK       (APSS_WDOG_BASE + 0x10)
 #define WDOG_BITE       (APSS_WDOG_BASE + 0x14)
+#define SPLASH_BASE     0x83401000u  /* cont_splash_mem, after the DFPS data page */
+#define SPLASH_BAND     (1080u * 480u * 3u)
+#define SPLASH_BANDS    4u
 
 struct ramoops_hdr {
 	uint32_t sig;
@@ -75,10 +77,58 @@ static void plog_hex(uint64_t v, int digits)
 
 static void arm_watchdog(void)
 {
-	*(volatile uint32_t *)WDOG_BARK = 0x8000;
-	*(volatile uint32_t *)WDOG_BITE = 0x8000;
+	*(volatile uint32_t *)WDOG_BARK = 0x40000;
+	*(volatile uint32_t *)WDOG_BITE = 0x40000;
 	*(volatile uint32_t *)WDOG_RESET = 1;
 	*(volatile uint32_t *)WDOG_CTL = (*(volatile uint32_t *)WDOG_CTL) | 1u;
+}
+
+void fbdiag_fault(uint64_t vector)
+{
+	uint64_t el, esr, far;
+
+	__asm__ volatile("mrs %0, CurrentEL" : "=r"(el));
+	if (el == 8) {
+		__asm__ volatile("mrs %0, esr_el2; mrs %1, far_el2" : "=r"(esr), "=r"(far));
+	} else {
+		__asm__ volatile("mrs %0, esr_el1; mrs %1, far_el1" : "=r"(esr), "=r"(far));
+	}
+	plog_puts("fbdiag: fault vector=");
+	plog_hex(vector, 3);
+	plog_puts(" esr=");
+	plog_hex(esr, 8);
+	plog_puts(" far=");
+	plog_hex(far, 16);
+	plog_putc('\n');
+}
+
+static void probe_splash(void)
+{
+	volatile uint32_t *splash = (volatile uint32_t *)(uintptr_t)SPLASH_BASE;
+	const uint32_t words_per_band = SPLASH_BAND / sizeof(*splash);
+
+	plog_puts("splash: reading 0x83401000\n");
+	uint32_t initial = splash[0];
+	plog_puts("splash: initial word=");
+	plog_hex(initial, 8);
+	plog_putc('\n');
+	for (uint32_t band = 0; band < SPLASH_BANDS; band++) {
+		uint32_t offset = band * words_per_band;
+		uint32_t color = band % 2 ? 0 : UINT32_MAX;
+
+		plog_puts("splash: writing band ");
+		plog_hex(band, 1);
+		plog_putc('\n');
+		for (uint32_t i = 0; i < words_per_band; i++) {
+			splash[offset + i] = color;
+		}
+		__asm__ volatile("dsb sy" ::: "memory");
+		if (splash[offset] != color || splash[offset + words_per_band - 1] != color) {
+			plog_puts("splash: readback mismatch\n");
+			return;
+		}
+	}
+	plog_puts("splash: all bands written and read back\n");
 }
 
 void fbdiag_main(uint64_t dtb)
@@ -107,6 +157,8 @@ void fbdiag_main(uint64_t dtb)
 	plog_puts("arming the watchdog; read /sys/fs/pstore/console-ramoops-0 after the reboot\n");
 
 	arm_watchdog();
+	__asm__ volatile("dsb sy" ::: "memory");
+	probe_splash();
 
 	for (;;) {
 		__asm__ volatile("wfe");

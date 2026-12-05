@@ -1,8 +1,7 @@
 /*
  * Entry for fbdiag: a bare-metal probe of the msm8996 display path, booted by the phone's aboot
- * as a Linux arm64 Image (MMU and caches off, x0 = aboot's device tree). It paints the panel
- * through the framebuffer aboot left (MIPI_FB_ADDR) and then idles; a power cycle brings Android
- * back. Nothing is written to the storage.
+ * as a Linux arm64 Image (MMU and caches off, x0 = aboot's device tree). It tests
+ * the continuous-splash buffer and leaves its results in ramoops.
  *
  * Load address: aboot ignores the boot image's addresses (ABOOT_IGNORE_BOOT_HEADER_ADDRS) and puts
  * the 64-bit kernel at 0x80080000 — the arm64 Image base 0x80000000 + the standard text_offset
@@ -53,7 +52,7 @@ entry:
 5:  wfe
     b       5b
 
-/* Any exception: paint red and hold, so the failure is visible on the panel. */
+/* Report the exception through ramoops and wait for the watchdog. */
 .macro vec off
     .balign 0x80
     mov     x0, #\off
@@ -61,15 +60,11 @@ entry:
 .endm
 
 fault_common:
-    mov     x19, x0
-    ldr     x20, =0x83400000
-    ldr     x21, =0xff0000ff         /* red, BGRA if the panel is little-endian RGBX */
-    ldr     x22, =2073600            /* 1080 * 1920 */
-1:  str     x21, [x20], #4
-    subs    x22, x22, #1
-    b.ne    1b
-2:  wfe
-    b       2b
+    ldr     x1, =0x83000000
+    mov     sp, x1
+    bl      fbdiag_fault
+1:  wfe
+    b       1b
 
     .balign 0x800
 vectors:
