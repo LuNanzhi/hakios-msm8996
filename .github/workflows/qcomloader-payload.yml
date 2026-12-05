@@ -46,12 +46,16 @@ jobs:
         run: |
           XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \
             kernel/kernel/build.sh -j8
+      - name: Build the minimal APFS root
+        run: |
+          XNU_CLANG_DIR=/usr/lib/llvm-20/bin bash kernel/tools/qemu-root.sh "$RUNNER_TEMP/natrium-root.img"
       - name: Build qcomloader (stage C probe), pack the payload and the boot image
         run: |
           phone/boot/qcomloader/build.sh
           python3 kernel/arch/arm64/boot/mkpayload.py \
             -o phone/boot/qcomloader/payload.bin \
-            kernel=$GITHUB_WORKSPACE/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837
+            "kernel=$GITHUB_WORKSPACE/xnu-12377-hakios/BUILD/obj/mach.development.bcm2837" \
+            "ramdisk=$RUNNER_TEMP/natrium-root.img"
           phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
           cp phone/boot/qcomloader/qcomloader-boot.img phone/boot/qcomloader/qcomloader-boot-c.img
       - name: Build qcomloader (stage D, jumps to XNU), pack the payload and the boot image

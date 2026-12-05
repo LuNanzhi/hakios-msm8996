@@ -79,6 +79,13 @@ struct segment_command_64 {
 #define QCOMLOADER_BASE 0x80080000u
 #define PAYLOAD_OFFSET  0x40000u
 
+struct payload_info {
+	const uint8_t *kernel;
+	const uint8_t *ramdisk;
+	uint32_t kernel_size;
+	uint32_t ramdisk_size;
+};
+
 /* 1: stage D - load the XNU segments and jump to its entry. Off by default: the payload probe
  * (stage C) is what comes first; the workflow builds this with -DQCOMLOADER_BOOT_XNU=1 when asked. */
 #ifndef QCOMLOADER_BOOT_XNU
@@ -229,18 +236,20 @@ static int dt_room(struct dt_writer *w, uint64_t n)
 	return !w->overflow;
 }
 
-static void dt_prop(struct dt_writer *w, const char *name, const void *data, uint32_t len)
+static uint8_t *dt_prop(struct dt_writer *w, const char *name, const void *data, uint32_t len)
 {
 	if (!dt_room(w, 36 + (((uint64_t)len + 3) & ~3ULL))) {
-		return;
+		return 0;
 	}
+	uint8_t *value = w->cur + 36;
 	memset(w->cur, 0, 32);
 	memcpy(w->cur, name, str_len(name));
 	*(uint32_t *)(w->cur + 32) = len;
-	memset(w->cur + 36, 0, (len + 3) & ~3u);
-	memcpy(w->cur + 36, data, len);
+	memset(value, 0, (len + 3) & ~3u);
+	memcpy(value, data, len);
 	w->cur += 36 + ((len + 3) & ~3u);
 	w->counts[w->depth - 1][0]++;
+	return value;
 }
 
 static void dt_prop_str(struct dt_writer *w, const char *name, const char *value)
@@ -346,6 +355,41 @@ static void arm_watchdog(void)
 	*(volatile uint32_t *)WDOG_CTL = (*(volatile uint32_t *)WDOG_CTL) | 1u;
 }
 
+static struct payload_info read_payload(const struct payload_header *header)
+{
+	struct payload_info info = {0};
+	const uint8_t *data = (const uint8_t *)(header + 1);
+	uint64_t room = ABOOT_DTB - (uintptr_t)data;
+
+	if (header->magic != PAYLOAD_MAGIC || header->size > room) {
+		return info;
+	}
+	const uint8_t *end = data + header->size;
+	while ((uint64_t)(end - data) >= sizeof(struct payload_entry)) {
+		const struct payload_entry *entry = (const struct payload_entry *)data;
+		char name[sizeof(entry->name) + 1] = {0};
+		uint64_t aligned_size = ((uint64_t)entry->size + 15) & ~15ULL;
+
+		if (entry->name[0] == 0) {
+			return info;
+		}
+		data += sizeof(*entry);
+		if (aligned_size > (uint64_t)(end - data)) {
+			break;
+		}
+		memcpy(name, entry->name, sizeof(entry->name));
+		if (str_eq(name, "kernel")) {
+			info.kernel = data;
+			info.kernel_size = entry->size;
+		} else if (str_eq(name, "ramdisk")) {
+			info.ramdisk = data;
+			info.ramdisk_size = entry->size;
+		}
+		data += aligned_size;
+	}
+	return (struct payload_info){0};
+}
+
 void qcomloader_main(uint64_t dtb)
 {
 	volatile uint32_t *fdt = (volatile uint32_t *)ABOOT_DTB;
@@ -354,6 +398,12 @@ void qcomloader_main(uint64_t dtb)
 	char *p = (char *)&ba;
 	struct dt_writer w = { .base = dt_buf, .cur = dt_buf, .end = dt_buf + sizeof(dt_buf), .depth = 0 };
 	const char *cmd = "debug=0x8 cpus=1";
+	const struct payload_header *payload =
+		(const struct payload_header *)(uintptr_t)(QCOMLOADER_BASE + PAYLOAD_OFFSET);
+	struct payload_info info = read_payload(payload);
+#if QCOMLOADER_BOOT_XNU
+	uint8_t *ramdisk_prop = 0;
+#endif
 	uint32_t dt_len;
 	uint64_t mpidr, cntfrq;
 
@@ -420,6 +470,13 @@ void qcomloader_main(uint64_t dtb)
 		dt_prop(&w, "random-seed", seed, sizeof(seed));
 	}
 	dt_begin(&w, "memory-map");
+#if QCOMLOADER_BOOT_XNU
+	if (info.ramdisk_size) {
+		/* Stage D fills the physical address and aligned size after loading XNU. */
+		const uint64_t range[2] = {0, 0};
+		ramdisk_prop = dt_prop(&w, "RAMDisk", range, sizeof(range));
+	}
+#endif
 	dt_end(&w);
 	dt_end(&w);
 
@@ -528,34 +585,15 @@ void qcomloader_main(uint64_t dtb)
 
 	/* --- stage C probe: the payload and the XNU Mach-O --- */
 	{
-		uint8_t *payload = (uint8_t *)(uintptr_t)(QCOMLOADER_BASE + PAYLOAD_OFFSET);
-		struct payload_header *ph = (struct payload_header *)payload;
-
 		plog_puts("payload: magic=");
-		plog_hex(ph->magic, 8);
+		plog_hex(payload->magic, 8);
 		plog_puts(" size=");
-		plog_hex(ph->size, 8);
+		plog_hex(payload->size, 8);
 		plog_putc('\n');
 
-		if (ph->magic == PAYLOAD_MAGIC) {
-			const uint8_t *p = payload + sizeof(*ph);
-			const uint8_t *pend = p + ph->size;
-			const uint8_t *kernel = 0;
-			uint32_t kernel_size = 0;
-
-			while ((uint64_t)(pend - p) >= sizeof(struct payload_entry)) {
-				const struct payload_entry *e = (const struct payload_entry *)p;
-
-				if (e->name[0] == 0) {
-					break;
-				}
-				if (e->name[0] == 'k' && e->name[1] == 'e' && e->name[2] == 'r' && e->name[3] == 'n' &&
-				    e->name[4] == 'e' && e->name[5] == 'l' && e->name[6] == 0) {
-					kernel = p + sizeof(*e);
-					kernel_size = e->size;
-				}
-				p += sizeof(*e) + (((uint64_t)e->size + 15) & ~15ULL);
-			}
+		if (payload->magic == PAYLOAD_MAGIC) {
+			const uint8_t *kernel = info.kernel;
+			uint32_t kernel_size = info.kernel_size;
 			plog_puts("payload kernel: ");
 			plog_dec(kernel_size);
 			plog_puts(" bytes at ");
@@ -687,9 +725,23 @@ void qcomloader_main(uint64_t dtb)
 					}
 				}
 
-				dt_pa = (kern_hi + 0x4000 - 1) & ~0x3FFFULL;
+				uint64_t ramdisk_pa = (kern_hi + 0x3fff) & ~0x3fffULL;
+				uint64_t ramdisk_size = ((uint64_t)info.ramdisk_size + 0x3fff) & ~0x3fffULL;
+				dt_pa = ramdisk_pa + ramdisk_size;
 				ba_pa = dt_pa + 0x10000;
 				top = ba_pa + 0x4000;
+				if (top > phys_base + win_size - 0x100000 || w.overflow) {
+					plog_puts("XNU handoff does not fit in its reserved memory\n");
+					goto reset;
+				}
+				if (ramdisk_prop) {
+					const uint64_t range[2] = {ramdisk_pa, ramdisk_size};
+					uint8_t *dest = (uint8_t *)(uintptr_t)ramdisk_pa;
+
+					memcpy(dest, info.ramdisk, info.ramdisk_size);
+					memset(dest + info.ramdisk_size, 0, ramdisk_size - info.ramdisk_size);
+					memcpy(ramdisk_prop, range, sizeof(range));
+				}
 				plog_puts("xnu: kern_hi=");
 				plog_hex(kern_hi, 10);
 				plog_puts(" dt_pa=");
@@ -722,7 +774,9 @@ void qcomloader_main(uint64_t dtb)
 					bap->deviceTreeP = dt_pa - slide;
 					bap->deviceTreeLength = dt_len;
 					{
-						const char *xcmd = "debug=0x8 cpus=1 hv_wdt_pet=1";
+						const char *xcmd = ramdisk_prop
+						    ? "debug=0x8 cpus=1 hv_wdt_pet=1 rd=md0 loader_return_after=90"
+						    : "debug=0x8 cpus=1 hv_wdt_pet=1";
 
 						for (int i = 0; xcmd[i] && i < BOOT_LINE_LENGTH - 1; i++) {
 							bap->commandLine[i] = xcmd[i];
@@ -750,7 +804,7 @@ void qcomloader_main(uint64_t dtb)
 					__asm__ volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
 					if (sctlr & 0x4) {      /* C: data cache on */
 						__asm__ volatile("dsb sy" ::: "memory");
-						for (p = phys_base; p < kern_hi; p += 64) {
+						for (p = phys_base; p < top; p += 64) {
 							__asm__ volatile("dc cvac, %0" :: "r"(p) : "memory");
 						}
 					}
@@ -775,6 +829,9 @@ void qcomloader_main(uint64_t dtb)
 	}
 
 	plog_puts("stage A+B2+C-probe done; arming the watchdog\n");
+#if QCOMLOADER_BOOT_XNU
+reset:
+#endif
 	arm_watchdog();
 
 	for (;;) {
