@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: 55349a4c1583fb337bc09ddfd3a10f3bbf2b9d3e
+          ref: 642a946fec7f4c748113eeb04b154deb4dc7ca9e
           path: kernel
       - name: Tools
         run: |
@@ -54,6 +54,16 @@ jobs:
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks sdks
           git -C sdks sparse-checkout set iPhoneOS16.5.sdk
+      - name: Build the natrium libSystem probe
+        run: |
+          bash kernel/tools/natrium-smoke/build-libsystem-probe.sh \
+            "$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk" "$RUNNER_TEMP/natrium-libsystem-probe"
+      - name: Keep the natrium libSystem probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: natrium-libsystem-probe
+          path: ${{ runner.temp }}/natrium-libsystem-probe
+          if-no-files-found: error
       - name: Build the XNU kernel
         run: |
           XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \
