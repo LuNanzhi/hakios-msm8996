@@ -109,6 +109,10 @@ struct payload_info {
 #define QCOMLOADER_NATRIUM_CONSOLE 0
 #endif
 
+#ifndef QCOMLOADER_UFS_SURVEY
+#define QCOMLOADER_UFS_SURVEY 0
+#endif
+
 #if QCOMLOADER_NATRIUM_CONSOLE
 /* 16 KiB-aligned shadow within the reserved splash region, beyond the live RGB888 buffer. */
 #define NATRIUM_CONSOLE_PA 0x84000000u
@@ -470,6 +474,32 @@ static struct payload_info read_payload(const struct payload_header *header)
 	return (struct payload_info){0};
 }
 
+#if QCOMLOADER_UFS_SURVEY
+/* Observe the UFSHCI registers inherited from aboot without issuing a command. */
+static void natrium_ufs_survey(void)
+{
+	const uintptr_t ufshc = 0x00624000u;
+	static const struct {
+		unsigned offset;
+		const char *name;
+	} registers[] = {
+		{0x00, "CAP"}, {0x08, "VER"}, {0x20, "IS"}, {0x24, "IE"},
+		{0x30, "HCS"}, {0x34, "HCE"}, {0x50, "UTRLBA"},
+		{0x54, "UTRLBAU"}, {0x58, "UTRLDBR"}, {0x60, "UTRLRSR"},
+	};
+
+	plog_puts("natrium ufs: controller register survey begin\n");
+	for (unsigned i = 0; i < sizeof(registers) / sizeof(registers[0]); i++) {
+		plog_puts("natrium ufs: ");
+		plog_puts(registers[i].name);
+		plog_putc('=');
+		plog_hex(*(volatile const uint32_t *)(ufshc + registers[i].offset), 8);
+		plog_putc('\n');
+	}
+	plog_puts("natrium ufs: controller register survey complete\n");
+}
+#endif
+
 void qcomloader_main(uint64_t dtb)
 {
 	volatile uint32_t *fdt = (volatile uint32_t *)ABOOT_DTB;
@@ -492,8 +522,8 @@ void qcomloader_main(uint64_t dtb)
 	plog_reset();
 	plog_puts("qcomloader stage A+B1: aboot dtb, boot_args, the Apple device tree\n");
 
-#if QCOMLOADER_CPU_LIMIT > 1
-	/* Recover a log even if firmware stalls during the affinity queries. */
+#if QCOMLOADER_CPU_LIMIT > 1 || QCOMLOADER_UFS_SURVEY
+	/* Keep the log if an early firmware or controller probe stalls. */
 	uint32_t watchdog_ctl = *(volatile uint32_t *)WDOG_CTL;
 	*(volatile uint32_t *)WDOG_BARK = 0x80000;
 	*(volatile uint32_t *)WDOG_BITE = 0x80000;
@@ -501,9 +531,12 @@ void qcomloader_main(uint64_t dtb)
 	*(volatile uint32_t *)WDOG_CTL = watchdog_ctl | 1u;
 	__asm__ volatile("dsb sy" ::: "memory");
 #endif
+#if QCOMLOADER_UFS_SURVEY
+	natrium_ufs_survey();
+#endif
 	uint32_t cpu_ids[4];
 	unsigned int cpu_count = natrium_cpu_list(cpu_ids, mpidr);
-#if QCOMLOADER_CPU_LIMIT > 1
+#if QCOMLOADER_CPU_LIMIT > 1 || QCOMLOADER_UFS_SURVEY
 	/* XNU's hv_wdt_pet services the hypervisor watchdog, not the APSS timer. */
 	*(volatile uint32_t *)WDOG_CTL = watchdog_ctl;
 	__asm__ volatile("dsb sy" ::: "memory");

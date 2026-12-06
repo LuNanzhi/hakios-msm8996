@@ -69,7 +69,7 @@ jobs:
           cp phone/boot/qcomloader/qcomloader-boot.img phone/boot/qcomloader/qcomloader-boot-c.img
       - name: Build qcomloader (stage D, jumps to XNU), pack the payload and the boot image
         run: |
-          EXTRA_CFLAGS="-DQCOMLOADER_BOOT_XNU=1 -DQCOMLOADER_NATRIUM_CONSOLE=1 -DQCOMLOADER_CPU_LIMIT=${{ inputs.cpu_limit }} -DQCOMLOADER_CHECKPOINT=${{ inputs.checkpoint }}"
+          EXTRA_CFLAGS="-DQCOMLOADER_BOOT_XNU=1 -DQCOMLOADER_NATRIUM_CONSOLE=1 -DQCOMLOADER_UFS_SURVEY=1 -DQCOMLOADER_CPU_LIMIT=${{ inputs.cpu_limit }} -DQCOMLOADER_CHECKPOINT=${{ inputs.checkpoint }}"
           export EXTRA_CFLAGS
           phone/boot/qcomloader/build.sh
           phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
