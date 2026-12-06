@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: 642a946fec7f4c748113eeb04b154deb4dc7ca9e
+          ref: d1e7af711d5ab7740abe9048ebfb1b58d0c23777
           path: kernel
       - name: Tools
         run: |
