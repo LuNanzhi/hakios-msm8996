@@ -494,14 +494,20 @@ void qcomloader_main(uint64_t dtb)
 
 #if QCOMLOADER_CPU_LIMIT > 1
 	/* Recover a log even if firmware stalls during the affinity queries. */
+	uint32_t watchdog_ctl = *(volatile uint32_t *)WDOG_CTL;
 	*(volatile uint32_t *)WDOG_BARK = 0x80000;
 	*(volatile uint32_t *)WDOG_BITE = 0x80000;
 	*(volatile uint32_t *)WDOG_RESET = 1;
-	*(volatile uint32_t *)WDOG_CTL |= 1u;
+	*(volatile uint32_t *)WDOG_CTL = watchdog_ctl | 1u;
 	__asm__ volatile("dsb sy" ::: "memory");
 #endif
 	uint32_t cpu_ids[4];
 	unsigned int cpu_count = natrium_cpu_list(cpu_ids, mpidr);
+#if QCOMLOADER_CPU_LIMIT > 1
+	/* XNU's hv_wdt_pet services the hypervisor watchdog, not the APSS timer. */
+	*(volatile uint32_t *)WDOG_CTL = watchdog_ctl;
+	__asm__ volatile("dsb sy" ::: "memory");
+#endif
 
 	/* --- stage A: aboot's device tree and boot_args --- */
 	plog_puts("fdt: magic=");
