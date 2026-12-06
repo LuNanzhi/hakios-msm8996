@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: ce93d86a980644f6e1a7c1196be073430ecd5fe7
+          ref: 9b6a4e510c09301e39039643a6a1eb0bc159983b
           path: kernel
       - name: Tools
         run: |
@@ -45,6 +45,9 @@ jobs:
             sleep $((attempt * 30))
           done
           exit 1
+      - name: Build the minimal APFS root
+        run: |
+          NATRIUM_SMOKE=1 XNU_CLANG_DIR=/usr/lib/llvm-20/bin bash kernel/tools/qemu-root.sh "$RUNNER_TEMP/natrium-root.img"
       - name: The phone's package
         run: kernel/tools/device.py add --from "$GITHUB_WORKSPACE/phone"
       - name: The SDK
@@ -55,9 +58,6 @@ jobs:
         run: |
           XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \
             kernel/kernel/build.sh -j8
-      - name: Build the minimal APFS root
-        run: |
-          XNU_CLANG_DIR=/usr/lib/llvm-20/bin bash kernel/tools/qemu-root.sh "$RUNNER_TEMP/natrium-root.img"
       - name: Build qcomloader (stage C probe), pack the payload and the boot image
         run: |
           phone/boot/qcomloader/build.sh
