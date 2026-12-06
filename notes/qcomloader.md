@@ -74,6 +74,7 @@ Four bugs were found and fixed on the way (each hid the next):
   0x400000 + 0x97c0000 = 0x9bc0000 (distributor) and 0x400000 + 0x9800000 = 0x9c00000 (redistributors);
 - The default boot uses `cpus=1`. The SMP build requests up to four processors using the natrium affinities `0x0`, `0x1`, `0x100`, and `0x101`. The loader logs PSCI affinity status, excludes cores already on or starting, and gives the kernel one `/cpus` node per eligible core. The XNU PSCI driver starts the secondaries.
 - The first SMP run found all three secondaries off, passed `cpus=4`, and supplied no kernel return log. The APSS watchdog had been left armed by the loader even though XNU's pet callback services the hypervisor watchdog. The loader now restores the APSS enable state after the firmware queries return.
+- The [watchdog-fixed SMP build](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/47624645604) reported `GenericARMPE: 4 of 4 processors are running` on natrium. BSD mounted `md0`, the test `/sbin/launchd` ran as PID 1 and reported four processors, and the display driver submitted its first frame. The loader received the log after the 90-second return timer expired.
 
 ## Building and running
 
