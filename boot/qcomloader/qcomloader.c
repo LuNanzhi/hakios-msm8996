@@ -113,6 +113,10 @@ struct payload_info {
 #define QCOMLOADER_UFS_SURVEY 0
 #endif
 
+#ifndef QCOMLOADER_UFS_GPT
+#define QCOMLOADER_UFS_GPT 0
+#endif
+
 #if QCOMLOADER_NATRIUM_CONSOLE
 /* 16 KiB-aligned shadow within the reserved splash region, beyond the live RGB888 buffer. */
 #define NATRIUM_CONSOLE_PA 0x84000000u
@@ -500,6 +504,10 @@ static void natrium_ufs_survey(void)
 }
 #endif
 
+#if QCOMLOADER_UFS_GPT
+#include "ufs_gpt.c"
+#endif
+
 void qcomloader_main(uint64_t dtb)
 {
 	volatile uint32_t *fdt = (volatile uint32_t *)ABOOT_DTB;
@@ -522,7 +530,7 @@ void qcomloader_main(uint64_t dtb)
 	plog_reset();
 	plog_puts("qcomloader stage A+B1: aboot dtb, boot_args, the Apple device tree\n");
 
-#if QCOMLOADER_CPU_LIMIT > 1 || QCOMLOADER_UFS_SURVEY
+#if QCOMLOADER_CPU_LIMIT > 1 || QCOMLOADER_UFS_SURVEY || QCOMLOADER_UFS_GPT
 	/* Keep the log if an early firmware or controller probe stalls. */
 	uint32_t watchdog_ctl = *(volatile uint32_t *)WDOG_CTL;
 	*(volatile uint32_t *)WDOG_BARK = 0x80000;
@@ -534,9 +542,15 @@ void qcomloader_main(uint64_t dtb)
 #if QCOMLOADER_UFS_SURVEY
 	natrium_ufs_survey();
 #endif
+#if QCOMLOADER_UFS_GPT
+	if (!natrium_ufs_gpt(cntfrq)) {
+		plog_puts("natrium gpt: could not safely hand off, waiting for watchdog\n");
+		return;
+	}
+#endif
 	uint32_t cpu_ids[4];
 	unsigned int cpu_count = natrium_cpu_list(cpu_ids, mpidr);
-#if QCOMLOADER_CPU_LIMIT > 1 || QCOMLOADER_UFS_SURVEY
+#if QCOMLOADER_CPU_LIMIT > 1 || QCOMLOADER_UFS_SURVEY || QCOMLOADER_UFS_GPT
 	/* XNU's hv_wdt_pet services the hypervisor watchdog, not the APSS timer. */
 	*(volatile uint32_t *)WDOG_CTL = watchdog_ctl;
 	__asm__ volatile("dsb sy" ::: "memory");
