@@ -81,7 +81,7 @@ static int natrium_ufs_gpt(uint64_t timer_frequency)
 	gpt_command.bytes[24] = 1;       /* one logical block */
 	gpt_command.prd[0] = (uint32_t)dst;
 	gpt_command.prd[3] = sizeof(gpt_sector) - 1;
-	gpt_list[0][0] = (1u << 28) | (1u << 26);  /* UFS storage, device to host */
+	gpt_list[0][0] = 1u << 26;                 /* SCSI, device to host (as in natrium's Linux driver) */
 	gpt_list[0][2] = 0x0f;                    /* OCS: invalid until completion */
 	gpt_list[0][4] = (uint32_t)command;
 	gpt_list[0][6] = ((GPT_RESPONSE / 4) << 16) | (GPT_RESPONSE / 4);
