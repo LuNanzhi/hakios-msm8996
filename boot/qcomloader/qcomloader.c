@@ -116,6 +116,11 @@ struct payload_info {
 #ifndef QCOMLOADER_UFS_GPT
 #define QCOMLOADER_UFS_GPT 0
 #endif
+#ifdef QCOMLOADER_XNU_UFS
+#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1"
+#else
+#define QCOMLOADER_XNU_UFS_ARGS ""
+#endif
 
 #if QCOMLOADER_NATRIUM_CONSOLE
 /* 16 KiB-aligned shadow within the reserved splash region, beyond the live RGB888 buffer. */
@@ -926,9 +931,9 @@ void qcomloader_main(uint64_t dtb)
 					{
 						const char *suffix = ramdisk_prop
 #if QCOMLOADER_NATRIUM_CONSOLE
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=90 -v console_screen=1 natrium_console=1"
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=90 -v console_screen=1 natrium_console=1" QCOMLOADER_XNU_UFS_ARGS
 #else
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=90"
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=90" QCOMLOADER_XNU_UFS_ARGS
 #endif
 						    : " hv_wdt_pet=1";
 						set_boot_command_line(bap, cpu_count, suffix);
