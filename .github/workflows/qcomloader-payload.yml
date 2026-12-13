@@ -56,17 +56,6 @@ jobs:
           name: natrium-apfs-fiemap
           path: ${{ runner.temp }}/natrium-apfs-fiemap
           if-no-files-found: error
-      - name: Build the Android FIEMAP fixture tool
-        run: |
-          clang-20 --target=aarch64-linux-gnu -fuse-ld=lld -static -nostdlib -ffreestanding \
-            -fno-stack-protector -O2 -Wall -Wextra -Werror -Wl,-e,_start \
-            phone/tools/natrium-apfs-fiemap.c -o "$RUNNER_TEMP/natrium-apfs-fiemap"
-      - name: Keep the Android FIEMAP fixture tool
-        uses: actions/upload-artifact@v4
-        with:
-          name: natrium-apfs-fiemap
-          path: ${{ runner.temp }}/natrium-apfs-fiemap
-          if-no-files-found: error
       - name: Build the minimal APFS root
         run: |
           NATRIUM_SMOKE=1 NATRIUM_XNU_UFS=1 XNU_CLANG_DIR=/usr/lib/llvm-20/bin bash kernel/tools/qemu-root.sh "$RUNNER_TEMP/natrium-root.img"
