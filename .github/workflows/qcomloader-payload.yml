@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: 2f92b74c88b79ed5243911b71767df0d91f5006f
+          ref: d785b6fb6dd8ad5efc1dd8e8557f2ed53af291a3
           path: kernel
       - name: Tools
         run: |
@@ -47,7 +47,7 @@ jobs:
           exit 1
       - name: Build the minimal APFS root
         run: |
-          NATRIUM_SMOKE=1 XNU_CLANG_DIR=/usr/lib/llvm-20/bin bash kernel/tools/qemu-root.sh "$RUNNER_TEMP/natrium-root.img"
+          NATRIUM_SMOKE=1 NATRIUM_TOUCH_SMOKE=1 XNU_CLANG_DIR=/usr/lib/llvm-20/bin bash kernel/tools/qemu-root.sh "$RUNNER_TEMP/natrium-root.img"
       - name: The phone's package
         run: kernel/tools/device.py add --from "$GITHUB_WORKSPACE/phone"
       - name: The SDK
