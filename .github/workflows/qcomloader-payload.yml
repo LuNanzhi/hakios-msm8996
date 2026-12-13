@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: 00693d4ce9be5e35106efed68d6b490dbcee8d53
+          ref: 69c5322156832be0cc81e70cef5f3d04a7f0a254
           path: kernel
       - name: Tools
         run: |
@@ -79,12 +79,10 @@ jobs:
           /usr/lib/llvm-20/bin/ld64.lld -arch arm64 -platform_version 2 16.5 16.5 -syslibroot "$sdk" -dylib -lSystem -install_name /usr/lib/natrium-task-ports.dylib -no_adhoc_codesign -o phone/boot/qcomloader/natrium-task-ports.dylib "$RUNNER_TEMP/task_ports.o"
       - name: Build the XNU kernel
         if: false
-        if: false
         run: |
           XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \
             kernel/kernel/build.sh -j8
       - name: Build qcomloader (stage C probe), pack the payload and the boot image
-        if: false
         if: false
         run: |
           phone/boot/qcomloader/build.sh
@@ -95,7 +93,6 @@ jobs:
           phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
           cp phone/boot/qcomloader/qcomloader-boot.img phone/boot/qcomloader/qcomloader-boot-c.img
       - name: Build qcomloader (stage D, jumps to XNU), pack the payload and the boot image
-        if: false
         if: false
         run: |
           EXTRA_CFLAGS="-DQCOMLOADER_BOOT_XNU=1 -DQCOMLOADER_NATRIUM_CONSOLE=1 -DQCOMLOADER_UFS_SURVEY=1 -DQCOMLOADER_XNU_UFS=1 -DQCOMLOADER_CPU_LIMIT=${{ inputs.cpu_limit }} -DQCOMLOADER_CHECKPOINT=${{ inputs.checkpoint }}"
