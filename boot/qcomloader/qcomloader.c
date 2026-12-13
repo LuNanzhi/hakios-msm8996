@@ -596,6 +596,10 @@ void qcomloader_main(uint64_t dtb)
 	dt_prop_padded(&w, "model-number", "MQAC2", 32);
 	dt_prop_padded(&w, "region-info", "LL/A", 32);
 	dt_prop_padded(&w, "regulatory-model-number", "A1865", 32);
+	dt_prop_u32(&w, "#address-cells", 2);
+	dt_prop_u32(&w, "#size-cells", 2);
+
+	dt_begin(&w, "chosen");
 	/* Development identity for the RAM-only root's preboot directory. */
 	static const uint8_t boot_manifest_hash[48] = {
 		0xf1, 0x25, 0xc0, 0x75, 0x6e, 0xf0, 0x3d, 0xf6,
@@ -606,10 +610,6 @@ void qcomloader_main(uint64_t dtb)
 		0x34, 0x3a, 0x4c, 0x37, 0x66, 0x14, 0x0e, 0x90,
 	};
 	dt_prop(&w, "boot-manifest-hash", boot_manifest_hash, sizeof(boot_manifest_hash));
-	dt_prop_u32(&w, "#address-cells", 2);
-	dt_prop_u32(&w, "#size-cells", 2);
-
-	dt_begin(&w, "chosen");
 	dt_prop_u64(&w, "dram-base", 0x80000000);
 	dt_prop_u64(&w, "dram-size", 0x80000000);
 	dt_prop_u32(&w, "debug-enabled", 1);
