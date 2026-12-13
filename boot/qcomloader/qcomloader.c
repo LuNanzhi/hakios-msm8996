@@ -117,7 +117,7 @@ struct payload_info {
 #define QCOMLOADER_UFS_GPT 0
 #endif
 #ifdef QCOMLOADER_XNU_UFS
-#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1"
+#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1 natrium_apfs_lba=0x00000000"
 #else
 #define QCOMLOADER_XNU_UFS_ARGS ""
 #endif
