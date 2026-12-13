@@ -1,13 +1,17 @@
-/* Android/arm64 fixture tool. Report one plain, aligned, fully allocated 4 MiB extent. */
+/* Android/arm64: report initialized extents for a local runtime image. */
 #include <stdint.h>
 
-struct fiemap_one {
+struct extent {
+	uint64_t logical, physical, length, reserved64[2];
+	uint32_t flags, reserved32[3];
+};
+
+struct fiemap {
 	uint64_t start, length;
 	uint32_t flags, mapped, count, reserved;
-	uint64_t logical, physical, extent_length, reserved64[2];
-	uint32_t extent_flags, reserved32[3];
+	struct extent extents[128];
 };
-_Static_assert(sizeof(struct fiemap_one) == 88, "Linux FIEMAP layout");
+_Static_assert(sizeof(struct extent) == 56, "Linux FIEMAP layout");
 
 static long
 call(long nr, long a, long b, long c)
@@ -26,22 +30,36 @@ probe(long *stack)
 	long fd = call(56, -100, stack[2], 0);   /* openat, AT_FDCWD, O_RDONLY */
 	if (fd < 0)
 		return 3;
-	static struct fiemap_one map;
+	static struct fiemap map;
 	map.length = UINT64_MAX;
 	map.flags = 1;                          /* FIEMAP_FLAG_SYNC */
-	map.count = 1;
+	map.count = sizeof(map.extents) / sizeof(map.extents[0]);
 	long result = call(29, fd, 0xc020660bu, (long)&map);
 	call(57, fd, 0, 0);
 	if (result != 0)
 		return 4;
-	if (map.mapped != 1 || map.extent_flags != 1 || map.logical != 0 ||
-	    map.extent_length != 4194304 || !map.physical || (map.physical & 4095))
+	if (!map.mapped || map.mapped > map.count || !(map.extents[map.mapped - 1].flags & 1u))
 		return 5;
-	char line[17];
-	for (unsigned i = 0; i < 16; i++)
-		line[i] = "0123456789abcdef"[(map.physical >> (60 - 4 * i)) & 15];
-	line[16] = '\n';
-	return call(64, 1, (long)line, sizeof(line)) == sizeof(line) ? 0 : 6;
+	uint64_t logical = 0;
+	for (unsigned i = 0; i < map.mapped; i++) {
+		struct extent *extent = &map.extents[i];
+		if (extent->logical != logical || !extent->physical || !extent->length ||
+		    ((extent->physical | extent->length) & 4095) || (extent->flags & ~1u) ||
+		    UINT64_MAX - logical < extent->length)
+			return 5;
+		logical += extent->length;
+		uint64_t values[] = { extent->physical, extent->length };
+		char line[34];
+		for (unsigned field = 0; field < 2; field++) {
+			for (unsigned digit = 0; digit < 16; digit++)
+				line[field * 17 + digit] = "0123456789abcdef"[(values[field] >> (60 - 4 * digit)) & 15];
+		}
+		line[16] = ' ';
+		line[33] = '\n';
+		if (call(64, 1, (long)line, sizeof(line)) != sizeof(line))
+			return 6;
+	}
+	return 0;
 }
 
 __attribute__((used, noreturn)) void

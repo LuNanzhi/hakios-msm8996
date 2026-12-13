@@ -117,7 +117,12 @@ struct payload_info {
 #define QCOMLOADER_UFS_GPT 0
 #endif
 #ifdef QCOMLOADER_XNU_UFS
-#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1 natrium_apfs_lba=0x00000000"
+#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1"
+static const struct {
+	char magic[8];
+	uint32_t count, blocks;
+	uint32_t extents[128][2];
+} natrium_ufs_map = { .magic = "NATAPFS1" };
 #else
 #define QCOMLOADER_XNU_UFS_ARGS ""
 #endif
@@ -601,6 +606,9 @@ void qcomloader_main(uint64_t dtb)
 	dt_prop_str(&w, "psci-method", "smc");
 	/* the key: the board's row in the kernel's table */
 	dt_prop_str(&w, "darwin-board", "natrium");
+#ifdef QCOMLOADER_XNU_UFS
+	dt_prop(&w, "natrium-ufs-apfs", &natrium_ufs_map, sizeof(natrium_ufs_map));
+#endif
 	dt_prop_u32(&w, "embedded-panic-log-size", 0x80000);
 	dt_add_nvram(&w);
 	/* XNU's prng takes its seed from here (256 = 4*SHA512, as Darwin 26 asks); a deterministic

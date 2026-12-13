@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: abb9172b2efa88f8fc4778616b12938172370f7e
+          ref: 9ae0ac0557904c76d8389ce76d4546adc5ea7bb5
           path: kernel
       - name: Tools
         run: |
@@ -45,6 +45,17 @@ jobs:
             sleep $((attempt * 30))
           done
           exit 1
+      - name: Build the Android FIEMAP fixture tool
+        run: |
+          clang-20 --target=aarch64-linux-gnu -fuse-ld=lld -static -nostdlib -ffreestanding \
+            -fno-stack-protector -O2 -Wall -Wextra -Werror -Wl,-e,_start \
+            phone/tools/natrium-apfs-fiemap.c -o "$RUNNER_TEMP/natrium-apfs-fiemap"
+      - name: Keep the Android FIEMAP fixture tool
+        uses: actions/upload-artifact@v4
+        with:
+          name: natrium-apfs-fiemap
+          path: ${{ runner.temp }}/natrium-apfs-fiemap
+          if-no-files-found: error
       - name: Build the Android FIEMAP fixture tool
         run: |
           clang-20 --target=aarch64-linux-gnu -fuse-ld=lld -static -nostdlib -ffreestanding \
