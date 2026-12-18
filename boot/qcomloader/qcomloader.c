@@ -117,7 +117,7 @@ struct payload_info {
 #define QCOMLOADER_UFS_GPT 0
 #endif
 #ifdef QCOMLOADER_XNU_UFS
-#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1 ool_port_array_enforced=0 launchd_unsecure_cache=1 exec_env=launchd_cache_loader:DYLD_INSERT_LIBRARIES=/usr/lib/natrium-task-ports.dylib exec_log=notifyd applog=1"
+#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1 ool_port_array_enforced=0 launchd_unsecure_cache=1 exec_env=launchd_cache_loader,xpcproxy:DYLD_INSERT_LIBRARIES=/usr/lib/natrium-task-ports.dylib exec_log=notifyd applog=1"
 static const struct {
 	char magic[8];
 	uint32_t count, blocks;
