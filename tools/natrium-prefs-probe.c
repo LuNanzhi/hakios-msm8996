@@ -4,9 +4,62 @@
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <fcntl.h>
+#include <mach/mach.h>
+#include <mach/mach_traps.h>
+#include <mach/task.h>
+#include <mach/task_special_ports.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+extern mach_port_t bootstrap_port;
+extern kern_return_t bootstrap_look_up(mach_port_t bp, const char *service_name,
+    mach_port_t *service_port);
+
+static void out(const char *text);
+
+static void
+try_launchd_bootstrap(void)
+{
+	char line[192];
+	mach_port_t mine = MACH_PORT_NULL;
+	kern_return_t kr = task_get_bootstrap_port(mach_task_self(), &mine);
+
+	snprintf(line, sizeof(line), "natrium prefs probe: bootstrap mine=%u kr=%d global=%u\n",
+	    (unsigned)mine, (int)kr, (unsigned)bootstrap_port);
+	out(line);
+	mach_port_t task1 = MACH_PORT_NULL;
+	kr = task_for_pid(mach_task_self(), 1, &task1);
+	snprintf(line, sizeof(line), "natrium prefs probe: task_for_pid(1) kr=%d port=%u\n",
+	    (int)kr, (unsigned)task1);
+	out(line);
+	if (kr == KERN_SUCCESS && task1 != MACH_PORT_NULL) {
+		mach_port_t lbp = MACH_PORT_NULL;
+		kr = task_get_special_port(task1, TASK_BOOTSTRAP_PORT, &lbp);
+		snprintf(line, sizeof(line),
+		    "natrium prefs probe: launchd bootstrap kr=%d port=%u\n",
+		    (int)kr, (unsigned)lbp);
+		out(line);
+		if (kr == KERN_SUCCESS && lbp != MACH_PORT_NULL) {
+			kern_return_t set = task_set_bootstrap_port(mach_task_self(), lbp);
+			bootstrap_port = lbp;
+			snprintf(line, sizeof(line),
+			    "natrium prefs probe: set bootstrap kr=%d global=%u\n",
+			    (int)set, (unsigned)bootstrap_port);
+			out(line);
+		}
+		mach_port_deallocate(mach_task_self(), task1);
+	}
+	mach_port_t sp = MACH_PORT_NULL;
+	kr = bootstrap_look_up(bootstrap_port, "com.apple.system.notification_center", &sp);
+	snprintf(line, sizeof(line),
+	    "natrium prefs probe: bootstrap_look_up notification_center kr=%d port=%u\n",
+	    (int)kr, (unsigned)sp);
+	out(line);
+	if (sp != MACH_PORT_NULL) {
+		mach_port_deallocate(mach_task_self(), sp);
+	}
+}
 
 static void
 out(const char *text)
@@ -134,6 +187,8 @@ main(int argc, char **argv)
 	static const char key_name[] = "natrium-probe";
 	static const char saved[] = "cfprefsd-ok";
 	const char *mode = argc > 1 ? argv[1] : "write";
+
+	try_launchd_bootstrap();
 	CFStringRef app = CFStringCreateWithCString(kCFAllocatorDefault, app_name,
 	    kCFStringEncodingUTF8);
 	CFStringRef key = CFStringCreateWithCString(kCFAllocatorDefault, key_name,
