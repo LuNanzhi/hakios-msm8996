@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: 8ffdaa9aaf9c2c9cb2806d7a251223fa2a892be6
+          ref: 240d0546841e041744797eab310edd63de8d89db
           path: kernel
       - name: Tools
         run: |
@@ -93,7 +93,7 @@ jobs:
         run: |
           sdk="$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk"
           /usr/lib/llvm-20/bin/clang -target arm64-apple-ios16.5 -isysroot "$sdk" -O2 -Wall -Wextra -Werror -c phone/tools/natrium-prefs-probe.c -o "$RUNNER_TEMP/natrium-prefs-probe.o"
-          /usr/lib/llvm-20/bin/ld64.lld -arch arm64 -platform_version 2 16.5 16.5 -syslibroot "$sdk" -F"$sdk/System/Library/Frameworks" -framework CoreFoundation -framework SystemConfiguration -ldns_sd -lSystem -e _main -pie -no_adhoc_codesign -o phone/boot/qcomloader/natrium-prefs-probe "$RUNNER_TEMP/natrium-prefs-probe.o"
+          /usr/lib/llvm-20/bin/ld64.lld -arch arm64 -platform_version 2 16.5 16.5 -syslibroot "$sdk" -F"$sdk/System/Library/Frameworks" -framework CoreFoundation -lSystem -e _main -pie -no_adhoc_codesign -o phone/boot/qcomloader/natrium-prefs-probe "$RUNNER_TEMP/natrium-prefs-probe.o"
           /usr/lib/llvm-20/bin/clang -target arm64-apple-ios16.5 -isysroot "$sdk" -O2 -Wall -Wextra -Werror -c phone/tools/natrium-prefs-hook.c -o "$RUNNER_TEMP/natrium-prefs-hook.o"
           /usr/lib/llvm-20/bin/ld64.lld -arch arm64 -platform_version 2 16.5 16.5 -syslibroot "$sdk" -dylib -lSystem -install_name /usr/lib/natrium-prefs-hook.dylib -no_adhoc_codesign -o phone/boot/qcomloader/natrium-prefs-hook.dylib "$RUNNER_TEMP/natrium-prefs-hook.o"
       - name: Keep the boot images

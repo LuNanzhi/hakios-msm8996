@@ -269,15 +269,33 @@ dns_record(DNSServiceRef ref, DNSServiceFlags flags, uint32_t index,
 static int
 dns_case(void)
 {
+	typedef DNSServiceErrorType (*QueryRecord)(DNSServiceRef *, DNSServiceFlags,
+	    uint32_t, const char *, uint16_t, uint16_t, DNSServiceQueryRecordReply, void *);
+	typedef int (*RefSockFD)(DNSServiceRef);
+	typedef DNSServiceErrorType (*ProcessResult)(DNSServiceRef);
+	typedef void (*RefDeallocate)(DNSServiceRef);
+	void *library = dlopen("/usr/lib/libdns_sd.dylib", RTLD_LAZY | RTLD_LOCAL);
+	void *symbols = library ? library : RTLD_DEFAULT;
+	QueryRecord query = (QueryRecord)dlsym(symbols, "DNSServiceQueryRecord");
+	RefSockFD sockfd = (RefSockFD)dlsym(symbols, "DNSServiceRefSockFD");
+	ProcessResult process = (ProcessResult)dlsym(symbols, "DNSServiceProcessResult");
+	RefDeallocate deallocate = (RefDeallocate)dlsym(symbols, "DNSServiceRefDeallocate");
+	if (!query || !sockfd || !process || !deallocate) {
+		out("natrium network probe: DNS client symbols FAIL\n");
+		if (library) {
+			dlclose(library);
+		}
+		return 0;
+	}
 	DNSServiceRef ref = NULL;
 	struct dns_result result = {0};
-	DNSServiceErrorType error = DNSServiceQueryRecord(&ref, 0,
+	DNSServiceErrorType error = query(&ref, 0,
 	    kDNSServiceInterfaceIndexLocalOnly, "localhost.", kDNSServiceType_A,
 	    kDNSServiceClass_IN, dns_record, &result);
 	char line[192];
 
 	if (error == kDNSServiceErr_NoError && ref) {
-		int fd = DNSServiceRefSockFD(ref);
+		int fd = sockfd(ref);
 		struct timespec start;
 		int clock_ok = clock_gettime(CLOCK_MONOTONIC, &start) == 0;
 		while (fd >= 0 && fd < FD_SETSIZE && clock_ok && !result.received) {
@@ -298,7 +316,7 @@ dns_case(void)
 				break;
 			}
 			if (ready > 0) {
-				error = DNSServiceProcessResult(ref);
+				error = process(ref);
 				if (error != kDNSServiceErr_NoError) {
 					break;
 				}
@@ -306,7 +324,10 @@ dns_case(void)
 		}
 	}
 	if (ref) {
-		DNSServiceRefDeallocate(ref);
+		deallocate(ref);
+	}
+	if (library) {
+		dlclose(library);
 	}
 	int ok = error == kDNSServiceErr_NoError && result.matched;
 	snprintf(line, sizeof(line),
