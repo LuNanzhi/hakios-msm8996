@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: c842a2f74aa99d8491791b51662ccb4521f0fee4
+          ref: c17faf8496e8b5f4bfc4d3f3529c31df883418f8
           path: kernel
       - name: Tools
         run: |
@@ -105,3 +105,4 @@ jobs:
             phone/boot/qcomloader/qcomloader-boot.img
             phone/boot/qcomloader/natrium-task-ports.dylib
             phone/boot/qcomloader/natrium-prefs-probe
+            phone/boot/qcomloader/natrium-prefs-hook.dylib
