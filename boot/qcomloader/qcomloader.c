@@ -611,7 +611,8 @@ void qcomloader_main(uint64_t dtb)
 	};
 	dt_prop(&w, "boot-manifest-hash", boot_manifest_hash, sizeof(boot_manifest_hash));
 	dt_prop_u64(&w, "dram-base", 0x80000000);
-	dt_prop_u64(&w, "dram-size", 0x80000000);
+	/* Android reports System RAM through 0x17e54ffff on this 4 GiB natrium. */
+	dt_prop_u64(&w, "dram-size", 0x17e550000ULL - 0x80000000ULL);
 	dt_prop_u32(&w, "debug-enabled", 1);
 	dt_prop_str(&w, "psci-method", "smc");
 	/* the key: the board's row in the kernel's table */
@@ -810,7 +811,8 @@ void qcomloader_main(uint64_t dtb)
 			if (kernel != 0 && kernel_size > sizeof(struct mach_header_64)) {
 				const struct mach_header_64 *mh = (const struct mach_header_64 *)kernel;
 				uint64_t phys_base = 0x93000000ULL;                  /* past the ramoops reserved area */
-				uint64_t win_size = 0x100000000ULL - phys_base;      /* up to the 4 GB line */
+				/* Keep the first 1 MiB below the RAM end for the panic log. */
+				uint64_t win_size = 0x17e550000ULL - phys_base;
 				uint64_t slide = phys_base - 0xFFFFFFF004000000ULL;  /* KERNEL_VIRT_BASE: pa = va + slide */
 				uint64_t at = sizeof(*mh), end = at + mh->sizeofcmds;
 				uint64_t kern_hi = 0, kern_lo = ~0ULL, entry_va = 0, dt_pa, ba_pa, top;
