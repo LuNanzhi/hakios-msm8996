@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: LuNanzhi/hakios-xnu-kernel
-          ref: 3f7048f52599b22efbef26f4b276e0372589ba30
+          ref: 8944d34ab51f02c1a8df9a65bee7e323eb5ad1c7
           path: kernel
       - name: Tools
         run: |
@@ -89,6 +89,11 @@ jobs:
           export EXTRA_CFLAGS
           phone/boot/qcomloader/build.sh
           phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
+      - name: Build the preferences client probe
+        run: |
+          sdk="$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk"
+          /usr/lib/llvm-20/bin/clang -target arm64-apple-ios16.5 -isysroot "$sdk" -O2 -Wall -Wextra -Werror -c phone/tools/natrium-prefs-probe.c -o "$RUNNER_TEMP/natrium-prefs-probe.o"
+          /usr/lib/llvm-20/bin/ld64.lld -arch arm64 -platform_version 2 16.5 16.5 -syslibroot "$sdk" -F"$sdk/System/Library/Frameworks" -framework CoreFoundation -lSystem -e _main -pie -no_adhoc_codesign -o phone/boot/qcomloader/natrium-prefs-probe "$RUNNER_TEMP/natrium-prefs-probe.o"
       - name: Keep the boot images
         uses: actions/upload-artifact@v4
         with:
@@ -97,3 +102,4 @@ jobs:
             phone/boot/qcomloader/qcomloader-boot-c.img
             phone/boot/qcomloader/qcomloader-boot.img
             phone/boot/qcomloader/natrium-task-ports.dylib
+            phone/boot/qcomloader/natrium-prefs-probe
