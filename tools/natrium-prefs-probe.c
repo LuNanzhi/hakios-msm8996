@@ -142,6 +142,42 @@ read_case(const char *tag, CFStringRef app, CFStringRef key,
 	return ok;
 }
 
+static volatile int distnote_received;
+
+static void
+distnote_callback(CFNotificationCenterRef center, void *observer, CFNotificationName name,
+    const void *object, CFDictionaryRef user_info)
+{
+	(void)center;
+	(void)observer;
+	(void)name;
+	(void)object;
+	(void)user_info;
+	distnote_received = 1;
+}
+
+static int
+distnote_case(void)
+{
+	CFNotificationCenterRef center = CFNotificationCenterGetDistributedCenter();
+	CFStringRef name = CFSTR("org.hakios.natrium.distnote.test");
+
+	if (center == NULL) {
+		out("natrium distnote probe: no distributed center FAIL\n");
+		return 0;
+	}
+	CFNotificationCenterAddObserver(center, NULL, distnote_callback, name, NULL,
+	    CFNotificationSuspensionBehaviorDeliverImmediately);
+	CFNotificationCenterPostNotification(center, name, NULL, NULL, true);
+	for (int i = 0; i < 30 && !distnote_received; i++) {
+		CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+	}
+	CFNotificationCenterRemoveObserver(center, NULL, name, NULL);
+	out(distnote_received ? "natrium distnote probe: post and receive PASS\n" :
+	    "natrium distnote probe: post and receive FAIL\n");
+	return distnote_received;
+}
+
 static void
 service_lookup(const char *name)
 {
@@ -198,7 +234,9 @@ main(int argc, char **argv)
 	int ok = 0;
 
 	if (app && key && value) {
-		if (strcmp(mode, "read") == 0) {
+		if (strcmp(mode, "distnote") == 0) {
+			ok = distnote_case();
+		} else if (strcmp(mode, "read") == 0) {
 			int current = read_case("current-user", app, key, kCFPreferencesCurrentUser,
 			    kCFPreferencesAnyHost, saved);
 			int any = read_case("any-user", app, key, kCFPreferencesAnyUser,
