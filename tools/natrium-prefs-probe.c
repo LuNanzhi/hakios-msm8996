@@ -170,7 +170,7 @@ distnote_case(void)
 	CFNotificationCenterAddObserver(center, NULL, distnote_callback, name, NULL,
 	    CFNotificationSuspensionBehaviorDeliverImmediately);
 	CFNotificationCenterPostNotification(center, name, NULL, NULL, true);
-	for (int i = 0; i < 30 && !distnote_received; i++) {
+	for (int i = 0; i < 100 && !distnote_received; i++) {
 		CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
 	}
 	CFNotificationCenterRemoveObserver(center, NULL, name, NULL);
@@ -261,6 +261,8 @@ main(int argc, char **argv)
 			service_lookup("com.apple.analyticsd");
 			service_lookup("com.apple.dnssd.service");
 			service_lookup("com.apple.mDNSResponder_Helper");
+			service_lookup("com.apple.SystemConfiguration.DNSConfiguration");
+			service_lookup("com.apple.SystemConfiguration.configd");
 			path_check("root-prefs", "/private/var/root/Library/Preferences/org.hakios.natrium.prefsprobe.plist",
 			    "/private/var/root/Library/Preferences");
 			path_check("library-prefs", "/Library/Preferences/org.hakios.natrium.prefsprobe.plist",
