@@ -33,6 +33,8 @@ natrium_prefs_hook(void)
 	char line[160];
 
 	sleep(seconds);
+	unsetenv("DYLD_INSERT_LIBRARIES");
+	unsetenv("NATRIUM_HOOK_DELAY");
 	for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
 		char *argv[] = { (char *)"/bin/natrium-prefs-probe", (char *)modes[i], NULL };
 		pid_t pid = 0;
