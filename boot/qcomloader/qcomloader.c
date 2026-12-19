@@ -951,9 +951,9 @@ void qcomloader_main(uint64_t dtb)
 					{
 						const char *suffix = ramdisk_prop
 #if QCOMLOADER_NATRIUM_CONSOLE
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=90 -v console_screen=1 natrium_console=1" QCOMLOADER_XNU_UFS_ARGS
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=180 -v console_screen=1 natrium_console=1" QCOMLOADER_XNU_UFS_ARGS
 #else
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=90" QCOMLOADER_XNU_UFS_ARGS
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=180" QCOMLOADER_XNU_UFS_ARGS
 #endif
 						    : " hv_wdt_pet=1";
 						set_boot_command_line(bap, cpu_count, suffix);
