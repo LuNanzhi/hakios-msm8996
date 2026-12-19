@@ -90,6 +90,25 @@ read_case(const char *tag, CFStringRef app, CFStringRef key,
 }
 
 static void
+service_lookup(const char *name)
+{
+	CFStringRef service = CFStringCreateWithCString(kCFAllocatorDefault, name,
+	    kCFStringEncodingUTF8);
+	CFMessagePortRef port = service ? CFMessagePortCreateRemote(kCFAllocatorDefault, service) : NULL;
+	char line[192];
+
+	snprintf(line, sizeof(line), "natrium prefs probe: service %s %s\n", name,
+	    port != NULL ? "found" : "missing");
+	out(line);
+	if (port != NULL) {
+		CFRelease(port);
+	}
+	if (service != NULL) {
+		CFRelease(service);
+	}
+}
+
+static void
 path_check(const char *label, const char *path, const char *directory)
 {
 	char line[256];
@@ -141,6 +160,10 @@ main(int argc, char **argv)
 			char line[128];
 			snprintf(line, sizeof(line), "natrium prefs probe: sync-any=%d\n", sync_ok);
 			out(line);
+			service_lookup("com.apple.cfprefsd.daemon");
+			service_lookup("com.apple.cfprefsd.daemon.system");
+			service_lookup("com.apple.system.notification_center");
+			service_lookup("com.apple.logd");
 			path_check("root-prefs", "/private/var/root/Library/Preferences/org.hakios.natrium.prefsprobe.plist",
 			    "/private/var/root/Library/Preferences");
 			path_check("library-prefs", "/Library/Preferences/org.hakios.natrium.prefsprobe.plist",
