@@ -258,6 +258,7 @@ main(int argc, char **argv)
 			service_lookup("com.apple.cfprefsd.daemon.system");
 			service_lookup("com.apple.system.notification_center");
 			service_lookup("com.apple.logd");
+			service_lookup("com.apple.analyticsd");
 			path_check("root-prefs", "/private/var/root/Library/Preferences/org.hakios.natrium.prefsprobe.plist",
 			    "/private/var/root/Library/Preferences");
 			path_check("library-prefs", "/Library/Preferences/org.hakios.natrium.prefsprobe.plist",
