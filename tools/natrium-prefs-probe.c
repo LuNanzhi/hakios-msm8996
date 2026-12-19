@@ -3,6 +3,9 @@
  * to store one preference through the original cfprefsd, then read it back in a fresh process.
  */
 #include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
+#include <dns_sd.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
 #include <mach/mach_traps.h>
@@ -10,6 +13,8 @@
 #include <mach/task_special_ports.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/select.h>
+#include <time.h>
 #include <unistd.h>
 
 extern mach_port_t bootstrap_port;
@@ -198,6 +203,119 @@ service_lookup(const char *name)
 	}
 }
 
+static int
+configd_case(void)
+{
+	/* These are private iOS runtime APIs, not public iOS SDK interfaces. */
+	typedef const struct __SCDynamicStore *StoreRef;
+	typedef void (*StoreCallback)(StoreRef, CFArrayRef, void *);
+	typedef StoreRef (*CreateStore)(CFAllocatorRef, CFStringRef, StoreCallback, void *);
+	typedef CFArrayRef (*CopyKeys)(StoreRef, CFStringRef);
+	void *framework = dlopen(
+	    "/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration",
+	    RTLD_LAZY | RTLD_LOCAL);
+	CreateStore create = framework ? (CreateStore)dlsym(framework, "SCDynamicStoreCreate") : NULL;
+	CopyKeys copy = framework ? (CopyKeys)dlsym(framework, "SCDynamicStoreCopyKeyList") : NULL;
+	if (!create || !copy) {
+		out("natrium network probe: dynamic store symbols FAIL\n");
+		if (framework) {
+			dlclose(framework);
+		}
+		return 0;
+	}
+	StoreRef store = create(kCFAllocatorDefault, CFSTR("natrium-network-probe"), NULL, NULL);
+	CFArrayRef keys = store ? copy(store, CFSTR(".*")) : NULL;
+	char line[160];
+	int ok = keys != NULL;
+
+	snprintf(line, sizeof(line), "natrium network probe: dynamic store keys=%ld %s\n",
+	    keys ? (long)CFArrayGetCount(keys) : -1L, ok ? "PASS" : "FAIL");
+	out(line);
+	if (keys) {
+		CFRelease(keys);
+	}
+	if (store) {
+		CFRelease(store);
+	}
+	dlclose(framework);
+	return ok;
+}
+
+struct dns_result {
+	int received;
+	int matched;
+	DNSServiceErrorType error;
+};
+
+static void
+dns_record(DNSServiceRef ref, DNSServiceFlags flags, uint32_t index,
+    DNSServiceErrorType error, const char *name, uint16_t type, uint16_t cls,
+    uint16_t size, const void *data, uint32_t ttl, void *context)
+{
+	struct dns_result *result = context;
+	static const unsigned char loopback[] = { 127, 0, 0, 1 };
+
+	(void)ref;
+	(void)index;
+	(void)name;
+	(void)ttl;
+	result->received = 1;
+	result->error = error;
+	result->matched = error == kDNSServiceErr_NoError && (flags & kDNSServiceFlagsAdd) &&
+	    type == kDNSServiceType_A && cls == kDNSServiceClass_IN && size == sizeof(loopback) &&
+	    data != NULL && memcmp(data, loopback, sizeof(loopback)) == 0;
+}
+
+static int
+dns_case(void)
+{
+	DNSServiceRef ref = NULL;
+	struct dns_result result = {0};
+	DNSServiceErrorType error = DNSServiceQueryRecord(&ref, 0,
+	    kDNSServiceInterfaceIndexLocalOnly, "localhost.", kDNSServiceType_A,
+	    kDNSServiceClass_IN, dns_record, &result);
+	char line[192];
+
+	if (error == kDNSServiceErr_NoError && ref) {
+		int fd = DNSServiceRefSockFD(ref);
+		struct timespec start;
+		int clock_ok = clock_gettime(CLOCK_MONOTONIC, &start) == 0;
+		while (fd >= 0 && fd < FD_SETSIZE && clock_ok && !result.received) {
+			struct timespec now;
+			if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 ||
+			    now.tv_sec - start.tv_sec >= 10) {
+				break;
+			}
+			fd_set reads;
+			FD_ZERO(&reads);
+			FD_SET(fd, &reads);
+			struct timeval interval = { .tv_sec = 1, .tv_usec = 0 };
+			int ready = select(fd + 1, &reads, NULL, NULL, &interval);
+			if (ready < 0) {
+				if (errno == EINTR) {
+					continue;
+				}
+				break;
+			}
+			if (ready > 0) {
+				error = DNSServiceProcessResult(ref);
+				if (error != kDNSServiceErr_NoError) {
+					break;
+				}
+			}
+		}
+	}
+	if (ref) {
+		DNSServiceRefDeallocate(ref);
+	}
+	int ok = error == kDNSServiceErr_NoError && result.matched;
+	snprintf(line, sizeof(line),
+	    "natrium network probe: local DNS callback=%d api_error=%d reply_error=%d %s\n",
+	    result.received, (int)error, (int)result.error, ok ? "PASS" : "FAIL");
+	out(line);
+	return ok;
+}
+
 static void
 path_check(const char *label, const char *path, const char *directory)
 {
@@ -235,7 +353,11 @@ main(int argc, char **argv)
 	int ok = 0;
 
 	if (app && key && value) {
-		if (strcmp(mode, "distnote") == 0) {
+		if (strcmp(mode, "network") == 0) {
+			int config_ok = configd_case();
+			int dns_ok = dns_case();
+			ok = config_ok && dns_ok;
+		} else if (strcmp(mode, "distnote") == 0) {
 			ok = distnote_case();
 		} else if (strcmp(mode, "read") == 0) {
 			int current = read_case("current-user", app, key, kCFPreferencesCurrentUser,
