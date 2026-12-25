@@ -65,16 +65,25 @@ jobs:
         run: |
           git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks sdks
           git -C sdks sparse-checkout set iPhoneOS16.5.sdk
+      - name: Reuse the verified diagnostic boot images
+        uses: actions/download-artifact@v4
+        with:
+          name: qcomloader-payload-boot-cp0-cpu4
+          run-id: 51817835741
+          github-token: ${{ github.token }}
+          path: phone/boot/qcomloader
       - name: Build the task port compatibility library
         run: |
           sdk="$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk"
           /usr/lib/llvm-20/bin/clang -target arm64-apple-ios16.5 -isysroot "$sdk" -O2 -Wall -Wextra -Werror -c kernel/tools/natrium-smoke/task_ports.c -o "$RUNNER_TEMP/task_ports.o"
           /usr/lib/llvm-20/bin/ld64.lld -arch arm64 -platform_version 2 16.5 16.5 -syslibroot "$sdk" -dylib -lSystem -install_name /usr/lib/natrium-task-ports.dylib -no_adhoc_codesign -o phone/boot/qcomloader/natrium-task-ports.dylib "$RUNNER_TEMP/task_ports.o"
       - name: Build the XNU kernel
+        if: false
         run: |
           XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \
             kernel/kernel/build.sh -j8
       - name: Build qcomloader (stage C probe), pack the payload and the boot image
+        if: false
         run: |
           phone/boot/qcomloader/build.sh
           python3 kernel/arch/arm64/boot/mkpayload.py \
@@ -84,6 +93,7 @@ jobs:
           phone/boot/qcomloader/make-boot-payload.sh phone/boot/qcomloader/payload.bin
           cp phone/boot/qcomloader/qcomloader-boot.img phone/boot/qcomloader/qcomloader-boot-c.img
       - name: Build qcomloader (stage D, jumps to XNU), pack the payload and the boot image
+        if: false
         run: |
           EXTRA_CFLAGS="-DQCOMLOADER_BOOT_XNU=1 -DQCOMLOADER_NATRIUM_CONSOLE=1 -DQCOMLOADER_UFS_SURVEY=1 -DQCOMLOADER_XNU_UFS=1 -DQCOMLOADER_CPU_LIMIT=${{ inputs.cpu_limit }} -DQCOMLOADER_CHECKPOINT=${{ inputs.checkpoint }}"
           export EXTRA_CFLAGS

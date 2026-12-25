@@ -3,6 +3,8 @@
  * the preference probe it starts can reach the original cfprefsd through XPC.
  */
 #include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,8 +31,8 @@ natrium_prefs_hook(void)
 {
 	const char *delay = getenv("NATRIUM_HOOK_DELAY");
 	unsigned seconds = delay != NULL ? (unsigned)strtoul(delay, NULL, 10) : 70u;
-	static const char *const modes[] = { "write", "read", "distnote", "network", "display", "graphics",
-	    "ca-display", "ca-context", "osa", "present" };
+	static const char *const modes[] = { "ca-display", "ca-context", "display", "graphics",
+	    "write", "read", "distnote", "network", "osa", "present" };
 	char line[160];
 
 	sleep(seconds);
@@ -55,7 +57,19 @@ natrium_prefs_hook(void)
 			continue;
 		}
 		int status = 0;
-		if (waitpid(pid, &status, 0) == pid) {
+		pid_t got = 0;
+		for (unsigned tick = 0; tick < (ca ? 150u : 200u); ++tick) {
+			got = waitpid(pid, &status, WNOHANG);
+			if (got == pid || (got < 0 && errno != EINTR)) break;
+			usleep(100000);
+		}
+		if (got == 0 || (got < 0 && errno == EINTR)) {
+			snprintf(line, sizeof(line), "natrium prefs hook: %s timeout pid=%d\n", modes[i], pid);
+			note(line);
+			(void)kill(pid, SIGKILL);
+			for (unsigned n = 0; n < 10 && waitpid(pid, &status, WNOHANG) == 0; ++n)
+				usleep(100000);
+		} else if (got == pid) {
 			int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 			snprintf(line, sizeof(line), "natrium prefs hook: %s exit=%d\n", modes[i], code);
 			note(line);
