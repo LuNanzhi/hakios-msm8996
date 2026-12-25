@@ -1,5 +1,5 @@
-/* Test the original iOS graphics clients on the diagnostic RAM root.
- * Never submit a frame: the text console remains available to the test. */
+/* Test original iOS graphics clients. Only the last, explicit "present"
+ * mode submits a frame to the natrium diagnostic display driver. */
 #import <Foundation/Foundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <IOSurface/IOSurfaceRef.h>
@@ -32,8 +32,96 @@ static void report(const char *format, ...)
 	}
 }
 
-/* MiniIOMobileFramebuffer's kFBMethodGetDisplaySize has two scalar outputs. */
-static int display(void)
+/* Match the physical panel aspect ratio; the driver scales the source to the
+ * whole logical display (1125 x 2436) and then to the 1080 x 1920 panel. */
+static IOSurfaceRef test_card(void)
+{
+	enum { W = 540, H = 960, Row = 2176 };
+	NSDictionary *props = @{
+		(NSString *)kIOSurfaceWidth: @(W), (NSString *)kIOSurfaceHeight: @(H),
+		(NSString *)kIOSurfaceBytesPerElement: @4, (NSString *)kIOSurfaceBytesPerRow: @(Row),
+		(NSString *)kIOSurfaceAllocSize: @(Row * H), (NSString *)kIOSurfacePixelFormat: @0x42475241
+	};
+	IOSurfaceRef s = IOSurfaceCreate((CFDictionaryRef)props);
+	if (!s) return NULL;
+	if (!IOSurfaceGetID(s) || IOSurfaceGetWidth(s) != W || IOSurfaceGetHeight(s) != H ||
+	    IOSurfaceGetBytesPerRow(s) != Row || IOSurfaceGetAllocSize(s) < Row * H ||
+	    IOSurfaceLock(s, 0, NULL) != KERN_SUCCESS) {
+		CFRelease(s);
+		return NULL;
+	}
+	void *base = IOSurfaceGetBaseAddress(s);
+	CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+	CGBitmapInfo format = (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little;
+	CGContextRef ctx = base && rgb ? CGBitmapContextCreate(base, W, H, 8, Row, rgb, format) : NULL;
+	if (ctx) {
+		CGContextSetRGBFillColor(ctx, .03, .07, .13, 1);
+		CGContextFillRect(ctx, CGRectMake(0, 0, W, H));
+		CGContextSetRGBStrokeColor(ctx, .1, .88, .8, 1);
+		CGContextSetLineWidth(ctx, 12);
+		CGContextStrokeEllipseInRect(ctx, CGRectMake(130, 406, 280, 280));
+		CGContextSetRGBStrokeColor(ctx, 1, 1, 1, 1);
+		CGContextSetLineCap(ctx, kCGLineCapRound);
+		CGContextSetLineJoin(ctx, kCGLineJoinRound);
+		CGContextMoveToPoint(ctx, 208, 545);
+		CGContextAddLineToPoint(ctx, 252, 501);
+		CGContextAddLineToPoint(ctx, 339, 588);
+		CGContextStrokePath(ctx);
+		const CGFloat colors[][3] = {{1,.32,.28},{1,.8,.15},{.1,.88,.8},{.32,.58,1}};
+		for (int i = 0; i < 4; ++i) {
+			CGContextSetRGBFillColor(ctx, colors[i][0], colors[i][1], colors[i][2], 1);
+			CGContextFillRect(ctx, CGRectMake(116 + i * 80, 248, 68, 28));
+		}
+		CGContextFlush(ctx);
+		CGContextRelease(ctx);
+	}
+	if (rgb) CGColorSpaceRelease(rgb);
+	if (IOSurfaceUnlock(s, 0, NULL) != KERN_SUCCESS || !ctx) {
+		CFRelease(s);
+		return NULL;
+	}
+	return s;
+}
+
+/* The swap layout and selectors are specific to MiniIOMobileFramebuffer.cpp
+ * in the pinned natrium kernel. The caller owns the connection and card. */
+typedef kern_return_t (*ScalarCall)(mach_port_t, uint32_t, const uint64_t *, uint32_t,
+    uint64_t *, uint32_t *);
+static int submit_card(void *io, ScalarCall scalar, mach_port_t client, const uint64_t *size)
+{
+	kern_return_t (*submit)(mach_port_t, uint32_t, const void *, size_t, void *, size_t *) =
+	    dlsym(io, "IOConnectCallStructMethod");
+	if (!submit || size[0] != 1125 || size[1] != 2436) return 0;
+	IOSurfaceRef card = test_card();
+	if (!card) {
+		report("natrium graphics: card creation FAIL\n");
+		return 0;
+	}
+	uint64_t token = 0;
+	uint32_t count = 1;
+	kern_return_t kr = scalar(client, 4, NULL, 0, &token, &count);
+	uint32_t sid = IOSurfaceGetID(card);
+	int valid = kr == KERN_SUCCESS && count == 1 && token && token <= UINT32_MAX;
+	if (valid) {
+		uint32_t swap[0x46c / 4] = {0};
+		swap[0x50 / 4] = (uint32_t)token;
+		swap[0x54 / 4] = sid;
+		swap[0x64 / 4 + 2] = (uint32_t)IOSurfaceGetWidth(card);
+		swap[0x64 / 4 + 3] = (uint32_t)IOSurfaceGetHeight(card);
+		swap[0xa4 / 4] = 1;
+		swap[0xc4 / 4 + 2] = (uint32_t)size[0];
+		swap[0xc4 / 4 + 3] = (uint32_t)size[1];
+		swap[0x104 / 4] = 1;
+		kr = submit(client, 5, swap, sizeof(swap), NULL, NULL);
+	}
+	int ok = valid && kr == KERN_SUCCESS;
+	report("natrium graphics: submit token=%llu surface=%u kr=%#x %s\n",
+	    (unsigned long long)token, sid, (unsigned)kr, ok ? "PASS" : "FAIL");
+	CFRelease(card);
+	return ok;
+}
+
+static int display(int present)
 {
 	void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LOCAL | RTLD_LAZY);
 	if (!io) {
@@ -43,8 +131,7 @@ static int display(void)
 	CFMutableDictionaryRef (*matching)(const char *) = dlsym(io, "IOServiceMatching");
 	mach_port_t (*find)(mach_port_t, CFDictionaryRef) = dlsym(io, "IOServiceGetMatchingService");
 	kern_return_t (*connect)(mach_port_t, task_t, uint32_t, mach_port_t *) = dlsym(io, "IOServiceOpen");
-	kern_return_t (*scalar)(mach_port_t, uint32_t, const uint64_t *, uint32_t,
-	    uint64_t *, uint32_t *) = dlsym(io, "IOConnectCallScalarMethod");
+	ScalarCall scalar = dlsym(io, "IOConnectCallScalarMethod");
 	kern_return_t (*disconnect)(mach_port_t) = dlsym(io, "IOServiceClose");
 	kern_return_t (*release)(mach_port_t) = dlsym(io, "IOObjectRelease");
 	if (!matching || !find || !connect || !scalar || !disconnect || !release) {
@@ -60,14 +147,15 @@ static int display(void)
 	uint32_t count = 2;
 	if (kr == KERN_SUCCESS && client) {
 		kr = scalar(client, 8, NULL, 0, size, &count);
-		disconnect(client);
 	}
-	if (service) release(service);
-	dlclose(io);
 	int ok = kr == KERN_SUCCESS && count == 2 && size[0] > 0 && size[1] > 0;
 	report("natrium graphics: display service=%u kr=%#x size=%llu x %llu %s\n",
 	    service, (unsigned)kr, (unsigned long long)size[0], (unsigned long long)size[1],
 	    ok ? "PASS" : "FAIL");
+	if (ok && present) ok = submit_card(io, scalar, client, size);
+	if (client) disconnect(client);
+	if (service) release(service);
+	dlclose(io);
 	return ok;
 }
 
@@ -179,7 +267,8 @@ int main(int argc, char **argv)
 	report("natrium graphics: start %s pid=%d\n", argv[1], getpid());
 	@autoreleasepool {
 		@try {
-			if (!strcmp(argv[1], "display")) return display() ? 0 : 1;
+			if (!strcmp(argv[1], "display")) return display(0) ? 0 : 1;
+			if (!strcmp(argv[1], "present")) return display(1) ? 0 : 1;
 			if (!strcmp(argv[1], "graphics")) return graphics(argv[0]) ? 0 : 1;
 			if (!strcmp(argv[1], "osa")) return osa_paths() ? 0 : 1;
 			if (!strcmp(argv[1], "peer") && argc == 3) {
