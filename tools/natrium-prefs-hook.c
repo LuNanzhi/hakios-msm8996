@@ -29,16 +29,19 @@ natrium_prefs_hook(void)
 {
 	const char *delay = getenv("NATRIUM_HOOK_DELAY");
 	unsigned seconds = delay != NULL ? (unsigned)strtoul(delay, NULL, 10) : 70u;
-	static const char *const modes[] = { "write", "read", "distnote", "network" };
+	static const char *const modes[] = { "write", "read", "distnote", "network", "display", "graphics", "osa" };
 	char line[160];
 
 	sleep(seconds);
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("NATRIUM_HOOK_DELAY");
 	for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
-		char *argv[] = { (char *)"/bin/natrium-prefs-probe", (char *)modes[i], NULL };
+		int extra = i >= 4;
+		const char *program = extra ? "/bin/natrium-graphics-probe" : "/bin/natrium-prefs-probe";
+		if (extra && access(program, F_OK) != 0) break;
+		char *argv[] = { (char *)program, (char *)modes[i], NULL };
 		pid_t pid = 0;
-		int rc = posix_spawn(&pid, "/bin/natrium-prefs-probe", NULL, NULL, argv, environ);
+		int rc = posix_spawn(&pid, program, NULL, NULL, argv, environ);
 
 		if (rc != 0) {
 			snprintf(line, sizeof(line), "natrium prefs hook: spawn %s failed rc=%d\n",
