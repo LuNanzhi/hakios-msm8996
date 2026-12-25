@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -261,12 +262,67 @@ static int osa_paths(void)
 	return ok;
 }
 
+/* Use separate processes so a stalled display query cannot hide the context result. */
+@protocol NatriumDisplay <NSObject>
++ (id)mainDisplay;
+- (CGRect)bounds;
+@end
+@protocol NatriumContext <NSObject>
++ (id)remoteContextWithOptions:(NSDictionary *)options;
+- (uint32_t)contextId;
+- (void)invalidate;
+@end
+
+static int ca_client(int query_display)
+{
+	struct itimerval timer = { .it_value = { .tv_sec = 12 } };
+	if (setitimer(ITIMER_REAL, &timer, NULL) != 0) {
+		report("natrium CA: timer unavailable errno=%d\n", errno);
+		return 0;
+	}
+	if (!dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore", RTLD_NOW | RTLD_LOCAL)) {
+		report("natrium CA: QuartzCore load FAIL\n");
+		return 0;
+	}
+	if (query_display) {
+		Class<NatriumDisplay> cls = (Class<NatriumDisplay>)NSClassFromString(@"CADisplay");
+		if (![cls respondsToSelector:@selector(mainDisplay)]) {
+			report("natrium CA: mainDisplay unavailable\n");
+			return 0;
+		}
+		report("natrium CA: requesting mainDisplay\n");
+		id<NatriumDisplay> display = [cls mainDisplay];
+		if (![display respondsToSelector:@selector(bounds)]) {
+			report("natrium CA: mainDisplay object=%d bounds unavailable\n", display != nil);
+			return 0;
+		}
+		CGRect rect = [display bounds];
+		int ok = rect.size.width > 0 && rect.size.height > 0;
+		report("natrium CA: display %.0fx%.0f %s\n", rect.size.width, rect.size.height, ok ? "PASS" : "FAIL");
+		return ok;
+	}
+	Class<NatriumContext> cls = (Class<NatriumContext>)NSClassFromString(@"CAContext");
+	if (![cls respondsToSelector:@selector(remoteContextWithOptions:)]) {
+		report("natrium CA: remoteContextWithOptions unavailable\n");
+		return 0;
+	}
+	report("natrium CA: requesting remote context\n");
+	id<NatriumContext> context = [cls remoteContextWithOptions:@{}];
+	uint32_t cid = [context respondsToSelector:@selector(contextId)] ? [context contextId] : 0;
+	int ok = cid != 0 && cid != UINT32_MAX;
+	report("natrium CA: remote object=%d id=%u %s\n", context != nil, (unsigned)cid, ok ? "PASS" : "FAIL");
+	if ([context respondsToSelector:@selector(invalidate)]) [context invalidate];
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) return 2;
 	report("natrium graphics: start %s pid=%d\n", argv[1], getpid());
 	@autoreleasepool {
 		@try {
+			if (!strcmp(argv[1], "ca-display")) return ca_client(1) ? 0 : 1;
+			if (!strcmp(argv[1], "ca-context")) return ca_client(0) ? 0 : 1;
 			if (!strcmp(argv[1], "display")) return display(0) ? 0 : 1;
 			if (!strcmp(argv[1], "present")) return display(1) ? 0 : 1;
 			if (!strcmp(argv[1], "graphics")) return graphics(argv[0]) ? 0 : 1;

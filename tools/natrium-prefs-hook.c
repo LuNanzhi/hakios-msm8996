@@ -29,14 +29,17 @@ natrium_prefs_hook(void)
 {
 	const char *delay = getenv("NATRIUM_HOOK_DELAY");
 	unsigned seconds = delay != NULL ? (unsigned)strtoul(delay, NULL, 10) : 70u;
-	static const char *const modes[] = { "write", "read", "distnote", "network", "display", "graphics", "osa", "present" };
+	static const char *const modes[] = { "write", "read", "distnote", "network", "display", "graphics",
+	    "ca-display", "ca-context", "osa", "present" };
 	char line[160];
 
 	sleep(seconds);
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("NATRIUM_HOOK_DELAY");
 	for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
-		int extra = !strcmp(modes[i], "display") || !strcmp(modes[i], "graphics") ||
+		int ca = !strncmp(modes[i], "ca-", 3);
+		if (ca && access("/etc/natrium-backboard", F_OK) != 0) continue;
+		int extra = ca || !strcmp(modes[i], "display") || !strcmp(modes[i], "graphics") ||
 		    !strcmp(modes[i], "osa") || !strcmp(modes[i], "present");
 		if (!strcmp(modes[i], "present") && access("/etc/natrium-present", F_OK) != 0) continue;
 		const char *program = extra ? "/bin/natrium-graphics-probe" : "/bin/natrium-prefs-probe";
