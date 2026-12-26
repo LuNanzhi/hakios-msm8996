@@ -6,18 +6,26 @@
 | --- | --- |
 | 设备 | 小米 5s Plus，代号 `natrium` |
 | SoC | 高通骁龙 821（MSM8996Pro）；`soc.dtsi` |
-| 状态 | 板级包通过内核构建时的检查（`tools/boards.py check`，CI 每次推送都跑）。启动路径是 **qcomloader**（`boot/qcomloader`）——一个从 `fastboot boot` 启动的裸机 loader：在手机上它构造 Apple 设备树和 boot_args、加载 XNU、跳入内核，**XNU 已经能跑完早期初始化（VM、调度器、IOKit、电源管理），到达 NVRAM 阶段**。见[手机上的启动进展](#手机上的启动进展qcomloader)。 |
+| 状态 | **实验阶段。** 真机上的 XNU 已启动部分 iOS 16.5 原版服务。SpringBoard 已完成 FrontBoard 初始化并连接主显示器。可操作桌面及自带应用启动仍待验证。 |
 
-整个流程**不写手机存储**：用 `fastboot boot` 从 RAM 启动，重启就回到 Android。需要解锁 bootloader。
+## iOS 16.5 用户态进度（2026-12-26）
+
+[运行时分支](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime)包含加载器、探针和[主机工具](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime/tools/runtime)。`main` 保留早期板级启动代码。构建编号、真机验证结果和已知问题见[测试记录](notes/runtime.md)。
+
+**最新测试 [51924090600](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/51924090600)：** 渲染服务已启动，但因图像解码失败丢弃请求。SpringBoard 两次在准备通用应用图标时异常退出，未记录到合成器提交图层。
+
+**显示：** 实体屏幕曾显示直接提交的圆环、对勾和彩条。两个进程分别核对了 8,192 个共享像素，均无误差。SpringBoard 合成输出和 iOS 界面的触摸操作仍需单独验证。
+
+**存储：** 测试需要解锁引导程序，使用 `fastboot boot` 临时启动。Android 会在 `/data` 写入一个 2,726,297,600 字节的暂存文件。主机从 UFS 逐字节读回核对，并确认文件所在区段未变。采集日志后需删除暂存文件。测试前请备份数据并准备已校验的 Android 恢复镜像。仅凭 CI 产物无法启动这套用户态。仓库不含苹果原版二进制或设备镜像。
 
 ## 状态
 
 | 项目 | 特性 / 启动参数 | 状态 |
 | --- | --- | --- |
 | 板级包（按内核构建读取的格式检查） | — | ✅ CI 通过（`tools/boards.py check`） |
-| 手机上的启动路径 | — | ✅ qcomloader 能跑，XNU 到达 IOKit NVRAM 初始化（见下文） |
+| 手机上的启动路径 | qcomloader | 运行时分支已通过 NVRAM 初始化，挂载 APFS，启动 launchd、BackBoard、RunningBoard 和 SpringBoard |
 | 从一次启动中取出内核日志 | — | ✅ 通过 ramoops 控制台（`fastboot boot` 后 `cat /sys/fs/pstore/console-ramoops-0`） |
-| 存储（读） | `platform { ufs }` | 数据在 `soc.dtsi`（JEDEC UFS 2.0）；未尝试 |
+| 存储（读） | UFS | 已在测试机验证暂存 cryptex 的只读访问 |
 | 按键 | `buttons-pmic` / `buttons=1` | 数据已有（PMIC arbiter v5，PM8994 PON 一代）；未启用、未尝试 |
 | PMIC 时钟 | `rtc { }` | PM8994 `rtc@6000`；尚未写 section |
 | 温度 | `thermal { }` / `thermal=1` | 数据已有（两个 TSENS v2 控制器）；未启用、未尝试 |
@@ -25,7 +33,8 @@
 | CPU 频率 | `cpufreq-epss` / `cpufreq=1` | ❌ 这颗 SoC 没有 EPSS/OSM 块（只有 kryocc + RPM SMD） |
 | 内存带宽投票 | `ddr-rpmh` / `ddr=` | ❌ 这颗 SoC 没有 RPMh |
 | GPU | `gpu-a660` / `gpu=1` | ❌ Adreno 530，不属于 A660 系列 |
-| 触摸、声音、相机、Wi-Fi | | ❌ 还没有驱动（Synaptics RMI4 触摸、WCD9xxx/Slimbus 音频、QCA6174 Wi-Fi、IMX258 相机） |
+| 触摸 | Synaptics RMI4 | 已观察到 HID 初始化，仍需验证触摸事件能否传到 iOS 界面 |
+| 声音、相机、Wi-Fi | WCD9xxx/Slimbus、IMX258、QCA6174 | 尚未完成端到端真机验证 |
 
 `tools/boards.py status natrium` 会列出每个特性还缺什么。
 
@@ -38,13 +47,13 @@
 - **stage C/D**：读 XNUP payload，把 XNU 的各 segment 放到 `vmaddr + slide`（slide = `physBase - KERNEL_VIRT_BASE`），patch XNU 的 `XNULDRST` 返回槽，然后用 `x0 = boot_args` 跳进内核。
 - **返回路径**：命中检查点（checkpoint）或内核 panic 时，XNU 跳回 qcomloader 的 stub，stub 把内核日志写进 ramoops 控制台并复位手机——所以日志能保留下来。
 
-构建与测试：
+`main` 上的早期检查点流程（运行时分支见[测试记录](notes/runtime.md)）：
 
 1. **CI**：`.github/workflows/qcomloader-payload.yml`（`workflow_dispatch`，输入 `checkpoint`）从 `msm8996-support` 分支构建 XNU 内核、打包 payload，产出 `qcomloader-boot.img`（checkpoint `0` = 不拦截，让内核完整启动）。
-2. **手机上**：`fastboot boot qcomloader-boot.img`；重启即回到 Android。
+2. **手机上**：`fastboot boot qcomloader-boot.img`。复位后可能进入恢复模式，需另行确认 Android 已启动。
 3. **读日志**：手机回来后 `cat /sys/fs/pstore/console-ramoops-0`。
 
-检查点进度：`1`（入口）→ `7`/`8`（MMU 打开）→ `11`（common_start 完成）→ `30`（arm_init，进入 C 代码）→ `50`（跑过第一次 kprintf）→ **`0`：XNU 跑完早期初始化，在 IOKit 的 NVRAM 初始化处 panic**，带回完整内核日志（VM bootstrap、调度器、IOKit、PMRD、AMFI 与 Sandbox 策略）——约 20 秒的内核工作。
+早期检查点：`1`（入口）→ `7`/`8`（MMU 打开）→ `11`（common_start 完成）→ `30`（arm_init，进入 C 代码）→ `50`（跑过第一次 kprintf）。`0` 表示不在检查点停止。运行时分支已通过最初发生 panic 的 IOKit NVRAM 初始化阶段。
 
 ### MSM8996 与 XNU 的预期差异（已修复）
 
@@ -62,7 +71,7 @@ Kryo 是 ARMv8.0（没有 LSE、没有 PAC/BTI、没有 PAN），设备树也比
 | `pmap.c:2132` 断言失败 | DT 缺 `/defaults` 节点 | 加空的 `/defaults` |
 | 每次线程切换都出未定义指令 `d5384268` | 读 `PSTATE.PAN`（ARMv8.1 特性） | `__ARM_PAN_AVAILABLE__ = 0` |
 | `IOPlatformExpert.cpp:1741` 断言失败 | DT 缺 `/options` 节点（NVRAM 对象） | 加空的 `/options` |
-| **`IONVRAMCHRPHandler creation failed`**（当前） | `/chosen` 缺 NVRAM 属性 | **下一步**：`nvram-bank-size`/`-count`/`-current-bank` + `nvram-proxy-data`（CHRP 格式镜像，参考 hackios 的 `nvram.c`） |
+| `IONVRAMCHRPHandler creation failed` | `/chosen` 缺 NVRAM 属性 | 运行时加载器提供 8 KiB CHRP 存储区及 NVRAM 属性 |
 
 ## 这些值从哪里来
 
@@ -71,11 +80,11 @@ Kryo 是 ARMv8.0（没有 LSE、没有 PAC/BTI、没有 PAN），设备树也比
 
 ## 一次启动除本包之外还需要什么
 
-`msm8996-support` 分支的内核构建，以及从同一台手机取出的固件文件（loader 运行并不需要固件）。启动镜像在 CI 里组合；手机上不写任何东西。
+早期板级流程使用 `msm8996-support`。运行时工作流固定使用[单独的内核版本](https://github.com/LuNanzhi/hakios-xnu-kernel/tree/c62056ce1b01540a4eb90c21655788bdc5056475)，需在本地配合原版资源和本次设备新生成的区段映射完成打包。
 
 ## 说明
 
-- [notes/porting-handoff.md](notes/porting-handoff.md) —— 交接文档：当前进度、GitHub API 用法、已修问题与下一步。
+- [notes/porting-handoff.md](notes/porting-handoff.md) —— 早期移植交接记录。
 - [notes/qcomloader.md](notes/qcomloader.md) —— 裸机 loader，逐阶段说明。
 - [notes/boot-path.md](notes/boot-path.md) —— MSM8996 的启动方案及各自代价。
 - [notes/values.md](notes/values.md) —— 每个值的来源，以及哪些是有意省略的（RPMh、EPSS/OSM、A660 GPU、DSI 6G 背光）。
