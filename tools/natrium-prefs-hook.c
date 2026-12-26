@@ -32,7 +32,7 @@ natrium_prefs_hook(void)
 	const char *delay = getenv("NATRIUM_HOOK_DELAY");
 	unsigned seconds = delay != NULL ? (unsigned)strtoul(delay, NULL, 10) : 70u;
 	static const char *const modes[] = { "ca-display", "ca-context", "display", "graphics",
-	    "write", "read", "distnote", "network", "osa", "present" };
+	    "write", "read", "distnote", "network", "osa", "ca-display-late", "ca-context-late", "present" };
 	char line[160];
 
 	sleep(seconds);

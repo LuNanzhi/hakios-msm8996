@@ -321,8 +321,8 @@ int main(int argc, char **argv)
 	report("natrium graphics: start %s pid=%d\n", argv[1], getpid());
 	@autoreleasepool {
 		@try {
-			if (!strcmp(argv[1], "ca-display")) return ca_client(1) ? 0 : 1;
-			if (!strcmp(argv[1], "ca-context")) return ca_client(0) ? 0 : 1;
+			if (!strcmp(argv[1], "ca-display") || !strcmp(argv[1], "ca-display-late")) return ca_client(1) ? 0 : 1;
+			if (!strcmp(argv[1], "ca-context") || !strcmp(argv[1], "ca-context-late")) return ca_client(0) ? 0 : 1;
 			if (!strcmp(argv[1], "display")) return display(0) ? 0 : 1;
 			if (!strcmp(argv[1], "present")) return display(1) ? 0 : 1;
 			if (!strcmp(argv[1], "graphics")) return graphics(argv[0]) ? 0 : 1;
