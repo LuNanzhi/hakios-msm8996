@@ -117,7 +117,7 @@ struct payload_info {
 #define QCOMLOADER_UFS_GPT 0
 #endif
 #ifdef QCOMLOADER_XNU_UFS
-#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1 stacks=logd_helper ool_port_array_enforced=0 launchd_unsecure_cache=1 exec_log=logd applog=1 applog_name=logd,notifyd,distnoted,backboardd natrium_trace_bootstrap_reply=1 natrium_notifyd_event_compat=1 exec_env=fsck_apfs:DYLD_INSERT_LIBRARIES=/usr/lib/natrium-prefs-hook.dylib;NATRIUM_HOOK_DELAY=40"
+#define QCOMLOADER_XNU_UFS_ARGS " natrium_ufs_gpt=1 ool_port_array_enforced=0 launchd_unsecure_cache=1 exec_log=logd applog=1 applog_name=logd,notifyd,backboardd,SpringBoard natrium_trace_bootstrap_reply=1 natrium_notifyd_event_compat=1 exec_env=fsck_apfs:DYLD_INSERT_LIBRARIES=/usr/lib/natrium-prefs-hook.dylib;NATRIUM_HOOK_DELAY=40"
 static const struct {
 	char magic[8];
 	uint32_t count, blocks;
@@ -951,9 +951,9 @@ void qcomloader_main(uint64_t dtb)
 					{
 						const char *suffix = ramdisk_prop
 #if QCOMLOADER_NATRIUM_CONSOLE
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=180 -v console_screen=1 natrium_console=1" QCOMLOADER_XNU_UFS_ARGS
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=360 -v console_screen=1 natrium_console=1" QCOMLOADER_XNU_UFS_ARGS
 #else
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=180" QCOMLOADER_XNU_UFS_ARGS
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=360" QCOMLOADER_XNU_UFS_ARGS
 #endif
 						    : " hv_wdt_pet=1";
 						set_boot_command_line(bap, cpu_count, suffix);
