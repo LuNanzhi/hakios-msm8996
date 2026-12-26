@@ -6,19 +6,33 @@
 | --- | --- |
 | Device | Xiaomi Mi 5s Plus, codename `natrium` |
 | SoC | Qualcomm Snapdragon 821 (MSM8996Pro); `soc.dtsi` |
-| State | The package passes the kernel's checks (`tools/boards.py check`, in CI on every push). The boot path is **qcomloader** (`boot/qcomloader`), a bare-metal loader started from `fastboot boot`: on the phone it builds the Apple device tree and the boot arguments, loads XNU, jumps into it, and **XNU runs through its early init (VM, scheduler, IOKit, power management) up to the NVRAM stage**. See [Boot progress](#boot-progress-on-the-phone-qcomloader). |
+| State | **Experimental.** XNU has started selected iOS 16.5 services on hardware. SpringBoard reached FrontBoard initialization and connected to the main display. A usable home screen and built-in app launches remain unverified. |
 
-Nothing in the procedure writes to the phone's storage. It is started with `fastboot boot` and runs
-from RAM; a reboot brings Android back. It needs an unlocked bootloader.
+## iOS 16.5 runtime (2026-12-26)
+
+Use the [runtime branch](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime) for the loader, probes and [host tools](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime/tools/runtime).
+`main` retains the earlier board bring-up. See the [hardware test notes](notes/runtime.md) for build IDs, observations and remaining issues.
+
+**Latest run [51924090600](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/51924090600):** The renderer started but dropped image requests during decoding. SpringBoard aborted twice while preparing a generic application icon. No compositor layer submission was recorded.
+
+**Display:** A direct framebuffer test showed a ring, check mark and colour bars on the panel.
+Two processes independently verified 8,192 shared pixels each. These tests exercise different
+paths from the SpringBoard compositor. Touch control of the iOS interface remains unverified.
+
+**Storage:** The test uses an unlocked bootloader and temporary `fastboot boot`.
+Android writes a temporary 2,726,297,600-byte file to `/data`. The host verifies every byte
+against raw UFS reads and checks that the extent map stayed unchanged. The file must be
+removed after log capture. Keep a verified Android recovery image and a backup before testing.
+CI artifacts alone cannot boot this userland. Apple binaries and device images are excluded.
 
 ## State
 
 | What | Feature / boot argument | State |
 | --- | --- | --- |
 | The package, checked as the kernel's build reads it | — | ✅ in CI (`tools/boards.py check`) |
-| Boot path on the phone | — | ✅ qcomloader runs, XNU reaches IOKit NVRAM init (see below) |
+| Boot path on the phone | qcomloader | Runtime branch: NVRAM, APFS, launchd, BackBoard, RunningBoard and SpringBoard reached |
 | Kernel log out of a boot | — | ✅ via the ramoops console (`/sys/fs/pstore/console-ramoops-0` after `fastboot boot`) |
-| Storage, read | `platform { ufs }` | data in `soc.dtsi` (JEDEC UFS 2.0); not tried |
+| Storage, read | UFS | Verified read-only access to the staged cryptex on the test phone |
 | Buttons | `buttons-pmic` / `buttons=1` | data present (PMIC arbiter v5, PM8994 PON gen 1); not listed, not tried |
 | The PMIC's clock | `rtc { }` | PM8994 `rtc@6000`; section not written yet |
 | Temperature | `thermal { }` / `thermal=1` | data present (two TSENS v2 controllers); not listed, not tried |
@@ -26,7 +40,8 @@ from RAM; a reboot brings Android back. It needs an unlocked bootloader.
 | CPU frequency | `cpufreq-epss` / `cpufreq=1` | ❌ the SoC has no EPSS/OSM block (kryocc + RPM SMD instead) |
 | Memory bandwidth vote | `ddr-rpmh` / `ddr=` | ❌ the SoC has no RPMh |
 | GPU | `gpu-a660` / `gpu=1` | ❌ Adreno 530, not of the A660 family |
-| Touch, sound, camera, Wi-Fi | | ❌ no drivers yet (Synaptics RMI4 touch, WCD9xxx/Slimbus audio, QCA6174 Wi-Fi, IMX258 cameras) |
+| Touch | Synaptics RMI4 | HID initialization observed; touch delivery to the iOS UI remains unverified |
+| Sound, camera, Wi-Fi | WCD9xxx/Slimbus, IMX258, QCA6174 | No end-to-end hardware validation |
 
 `tools/boards.py status natrium` on a checkout with this package lists every feature with what it still needs.
 
@@ -45,18 +60,17 @@ This SoC has no UEFI port, so the kernel's own loader is replaced by `boot/qcoml
 - The return path: a checkpoint (or a panic) makes XNU jump back into qcomloader's stub, which
   writes the kernel log into the ramoops console and resets the phone, so the log survives.
 
-Build and test:
+Earlier checkpoint workflow on `main` (for the runtime, see [test notes](notes/runtime.md)):
 
 1. CI: `.github/workflows/qcomloader-payload.yml` (`workflow_dispatch`, input `checkpoint`) builds the
    XNU kernel from the `msm8996-support` branch, packs the payload and produces
    `qcomloader-boot.img` (checkpoint `0` = no stop, let the kernel boot on).
-2. On the phone: `fastboot boot qcomloader-boot.img`; a reboot brings Android back.
+2. On the phone: `fastboot boot qcomloader-boot.img`. A reset may enter recovery; verify Android startup separately.
 3. Read the log: `cat /sys/fs/pstore/console-ramoops-0` after the phone comes back.
 
-Progress, checkpoint by checkpoint: `1` (entry) → `7`/`8` (MMU on) → `11` (common_start done) →
-`30` (arm_init, C code) → `50` (past the first kprintf) → **`0`: XNU runs its early init and
-panics at IOKit's NVRAM init** with the full kernel log (VM bootstrap, scheduler, IOKit, PMRD, AMFI
-and Sandbox policies) — about 20 s of kernel work.
+Early checkpoints: `1` (entry) → `7`/`8` (MMU on) → `11` (common_start done) →
+`30` (arm_init, C code) → `50` (past the first kprintf). Checkpoint `0` removes the stop.
+The runtime branch progressed past the original IOKit NVRAM panic.
 
 ### MSM8996 vs. what XNU expects (fixed so far)
 
@@ -75,7 +89,7 @@ Each of these stopped the boot until fixed (patches in the kernel repo's `kernel
 | `pmap.c:2132` assert | DT has no `/defaults` node | add an empty `/defaults` |
 | undefined instruction `d5384268` on every context switch | reading `PSTATE.PAN` (ARMv8.1) | `__ARM_PAN_AVAILABLE__ = 0` |
 | `IOPlatformExpert.cpp:1741` assert | DT has no `/options` node (NVRAM object) | add an empty `/options` |
-| **`IONVRAMCHRPHandler creation failed`** (current) | `/chosen` has no NVRAM properties | **next**: `nvram-bank-size`/`-count`/`-current-bank` + `nvram-proxy-data` (CHRP image, as in hackios' `nvram.c`) |
+| `IONVRAMCHRPHandler creation failed` | `/chosen` lacked NVRAM properties | Runtime loader provides an 8 KiB CHRP bank and NVRAM properties |
 
 ## Where the values come from
 
@@ -92,13 +106,13 @@ Each of these stopped the boot until fixed (patches in the kernel repo's `kernel
 
 ## What a boot needs besides this package
 
-A build of the kernel's repository at the `msm8996-support` branch, and the firmware files taken from the
-same phone (none are needed for the loader to run). The boot image is composed in CI; nothing on the
-phone is written.
+The early board workflow uses `msm8996-support`. The runtime workflow pins a separate
+[kernel revision](https://github.com/LuNanzhi/hakios-xnu-kernel/tree/c62056ce1b01540a4eb90c21655788bdc5056475).
+Runtime packaging requires local resources and a fresh device-specific extent map.
 
 ## Notes
 
-- [notes/porting-handoff.md](notes/porting-handoff.md) - handoff: status, GitHub API usage, fixes and next steps.
+- [notes/porting-handoff.md](notes/porting-handoff.md) — historical bring-up notes.
 - [notes/qcomloader.md](notes/qcomloader.md) — the bare-metal loader, stage by stage.
 - [notes/boot-path.md](notes/boot-path.md) — the boot options for the MSM8996 and what each takes.
 - [notes/values.md](notes/values.md) — where every value comes from, and what is left out on purpose
