@@ -112,7 +112,6 @@ Runtime packaging requires local resources and a fresh device-specific extent ma
 
 ## Notes
 
-- [notes/porting-handoff.md](notes/porting-handoff.md) — historical bring-up notes.
 - [notes/qcomloader.md](notes/qcomloader.md) — the bare-metal loader, stage by stage.
 - [notes/boot-path.md](notes/boot-path.md) — the boot options for the MSM8996 and what each takes.
 - [notes/values.md](notes/values.md) — where every value comes from, and what is left out on purpose
