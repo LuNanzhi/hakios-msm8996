@@ -315,6 +315,70 @@ static int ca_client(int query_display)
 	return ok;
 }
 
+@protocol NatriumCodableImage <NSObject>
+- (id)initFromSourceData:(NSData *)data scale:(double)scale error:(NSError **)error;
+- (id)initWithCGImage:(CGImageRef)image scale:(double)scale error:(NSError **)error;
+- (CGImageRef)CGImage;
+@end
+
+/* Compare a file-backed PNG and a generated bitmap without submitting a frame. */
+static int image_roundtrip(Class cls, id<NatriumCodableImage> source, const char *kind)
+{
+	CGImageRef before = [source CGImage];
+	if (!before) return 0;
+	NSError *error = nil;
+	NSData *archive = [NSKeyedArchiver archivedDataWithRootObject:source
+	    requiringSecureCoding:YES error:&error];
+	report("natrium codec: %s archive=%lu error=%ld\n", kind, (unsigned long)archive.length, (long)error.code);
+	if (!archive) return 0;
+	error = nil;
+	id<NatriumCodableImage> copy = [NSKeyedUnarchiver unarchivedObjectOfClass:cls fromData:archive error:&error];
+	CGImageRef after = [copy CGImage];
+	int ok = after && CGImageGetWidth(before) == CGImageGetWidth(after) &&
+	    CGImageGetHeight(before) == CGImageGetHeight(after);
+	report("natrium codec: %s decoded=%d error=%ld dimensions=%s\n", kind,
+	    after != NULL, (long)error.code, ok ? "PASS" : "FAIL");
+	return ok;
+}
+
+static int image_codec(void)
+{
+	void *pb = dlopen("/System/Library/PrivateFrameworks/PaperBoardUI.framework/PaperBoardUI",
+	    RTLD_LAZY | RTLD_LOCAL);
+	Class cls = pb ? NSClassFromString(@"PBUICodableImage") : Nil;
+	NSData *png = [NSData dataWithContentsOfFile:
+	    @"/System/Library/PrivateFrameworks/PaperBoardUI.framework/WallpaperLuminanceMap.png"];
+	report("natrium codec: framework=%d class=%d png=%lu\n", pb != NULL, cls != Nil, (unsigned long)png.length);
+	if (!cls || ![cls instancesRespondToSelector:@selector(CGImage)] ||
+	    ![cls instancesRespondToSelector:@selector(initFromSourceData:scale:error:)] ||
+	    ![cls instancesRespondToSelector:@selector(initWithCGImage:scale:error:)]) return 0;
+	int fileOK = 0, bitmapOK = 0;
+	@try {
+		NSError *error = nil;
+		id<NatriumCodableImage> obj = [(id<NatriumCodableImage>)[cls alloc] initFromSourceData:png scale:1.0 error:&error];
+		report("natrium codec: png init=%d error=%ld\n", obj != nil, (long)error.code);
+		fileOK = image_roundtrip(cls, obj, "png");
+	} @catch (NSException *e) {
+		report("natrium codec: png exception=%s\n", e.name.UTF8String);
+	}
+	CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
+	CGContextRef ctx = color ? CGBitmapContextCreate(NULL, 64, 64, 8, 256, color,
+	    (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : NULL;
+	if (color) CGColorSpaceRelease(color);
+	if (!ctx) return 0;
+	CGContextSetRGBFillColor(ctx, 0, 0, 0, 1);
+	CGContextFillRect(ctx, CGRectMake(0, 0, 64, 64));
+	CGImageRef image = CGBitmapContextCreateImage(ctx);
+	CGContextRelease(ctx);
+	if (!image) return 0;
+	NSError *error = nil;
+	id<NatriumCodableImage> obj = [(id<NatriumCodableImage>)[cls alloc] initWithCGImage:image scale:1.0 error:&error];
+	report("natrium codec: bitmap init=%d error=%ld\n", obj != nil, (long)error.code);
+	bitmapOK = image_roundtrip(cls, obj, "bitmap");
+	CGImageRelease(image);
+	return fileOK && bitmapOK;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) return 2;
@@ -327,6 +391,7 @@ int main(int argc, char **argv)
 			if (!strcmp(argv[1], "present")) return display(1) ? 0 : 1;
 			if (!strcmp(argv[1], "graphics")) return graphics(argv[0]) ? 0 : 1;
 			if (!strcmp(argv[1], "osa")) return osa_paths() ? 0 : 1;
+			if (!strcmp(argv[1], "image-codec")) return image_codec() ? 0 : 1;
 			if (!strcmp(argv[1], "peer") && argc == 3) {
 				IOSurfaceID sid = (IOSurfaceID)strtoul(argv[2], NULL, 10);
 				IOSurfaceRef s = sid ? IOSurfaceLookup(sid) : NULL;
