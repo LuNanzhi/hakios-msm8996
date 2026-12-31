@@ -1,4 +1,5 @@
 *
 !.gitignore
 !*.py
+!check_natrium_fastboot.ps1
 !README.md

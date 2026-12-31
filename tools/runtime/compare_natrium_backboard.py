@@ -106,16 +106,58 @@ def stacks(text):
             active = None
 
 
+def springboard_exceptions(text, slides):
+    # The console and the kernel ring can repeat the same termination.
+    reports = {}
+    for match in re.finditer(
+            r"SpringBoard\[(\d+):\d+\] \*\*\* Terminating app due to uncaught exception ([^\n]+)"
+            r"(?:\n\*\*\* First throw call stack:\n\((0x[0-9a-fA-Fx ]+)\))?", text):
+        pid, reason, chain = match.groups()
+        previous, stack = reports.get(pid, ("", None))
+        reports[pid] = (max(previous, reason, key=len), chain or stack)
+    for pid, chain in re.findall(
+            r"userabort: SpringBoard\[(\d+)\] aborts, shared cache slide 0x[0-9a-f]+; called from: (0x[0-9a-fx ]+)", text):
+        if pid not in reports:
+            reports[pid] = ("", chain)
+    for pid, block in re.findall(
+            r"hakios: crash SpringBoard\[(\d+)\][^\n]*\n((?:hakios:   [^\n]*\n)+)", text):
+        frames = re.findall(r"hakios:   frame \d+: ([a-f0-9]+)", block)
+        if frames and pid not in reports:
+            reports[pid] = (None, " ".join("0x" + addr for addr in frames))
+    if not reports:
+        return
+    images = cache_images()
+    starts = sorted(images)
+    for pid, (reason, chain) in reports.items():
+        if reason:
+            print(f"SpringBoard[{pid}] exception {reason}")
+        if not chain or pid not in slides:
+            continue
+        frames = []
+        for raw in chain.split()[:14]:
+            addr = int(raw, 16) - slides[pid]
+            i = bisect_right(starts, addr) - 1
+            if i < 0 or addr - starts[i] >= 0x4000000:
+                frames.append("runtime:" + raw)
+            else:
+                frames.append(f"{images[starts[i]]}+{addr-starts[i]:#x}")
+        label = "fault stack" if reason is None else ("first throw" if reason else "abort stack")
+        print(f"SpringBoard[{pid}] {label}", " ".join(frames))
+
+
 def summarize(path):
     text = path.read_text(errors="replace")
     print(path.name)
     faults = {}
+    slides = {}
     for pid, sig, pc, lr, slide in re.findall(
             r"hakios: crash SpringBoard\[(\d+)\] signal (\d+) pc ([a-f0-9]+) lr ([a-f0-9]+) .*?slide ([a-f0-9]+)", text):
-        key = (sig, int(pc, 16) - int(slide, 16), int(lr, 16) - int(slide, 16))
+        slides[pid] = int(slide, 16)
+        key = (sig, int(pc, 16) - slides[pid], int(lr, 16) - slides[pid])
         faults.setdefault(key, set()).add(int(pid))
     for (sig, pc, lr), pids in faults.items():
         print(f"SpringBoard signal {sig} unslid PC {pc:#x} LR {lr:#x} PIDs", sorted(pids))
+    springboard_exceptions(text, slides)
     print("fresh log markers confirmed", "natrium smoke: fresh log directories marked PASS" in text)
     print("logd_helper sampled PIDs", sorted(set(re.findall(r"process pid=(\d+) name=logd_helper\b", text))))
     print("logd_helper CPU warnings", len(re.findall(r"process logd_helper\[\d+\].*caught burning CPU", text)))
@@ -148,6 +190,9 @@ def summarize(path):
         ("renderer log", r"\bSBRendererService\[(\d+):\d+\]"),
         ("render request decode failure", r"SBRendererService\[(\d+):\d+\].*Exception caught during decoding of received selector renderRequest:reply:"),
         ("nil dictionary value", r"SpringBoard\[(\d+):\d+\].*attempt to insert nil object from objects\[0\]"),
+        ("missing collation locale", r"SpringBoard\[(\d+):\d+\].*Missing locale identifier in collation dictionary"),
+        ("CoreEmoji bundle assertion", r"CoreEmoji framework bundle could not be found[^\n]*\n(?:[^\n]*\n){0,4}hakios: crash SpringBoard\[(\d+)\]"),
+        ("language model stat assertion", r"Assertion failed: \(stat\(path, &stat_data\) == 0\).*LanguageIdentifier\.c[^\n]*\n(?:[^\n]*\n){0,2}hakios: crash SpringBoard\[(\d+)\]"),
         ("RunningBoard guard exception", r"\[runningboardd:(\d+)\] EXC_GUARD AST"),
         ("renderer sampled", r"process pid=(\d+) name=SBRendererServi\w*"),
         ("missing renderer executable", r"SBRendererService \[(\d+)\].*Missing executable detected"),
@@ -168,9 +213,19 @@ def summarize(path):
         ("analyticsd crash", r"hakios: crash analyticsd\[(\d+)\]"),
     ):
         print(label, "observed PIDs", sorted(set(re.findall(pattern, text)), key=int))
+    print("PBUICodableImage nil decoder exceptions",
+          text.count('Object of class "PBUICodableImage" returned nil from -initWithCoder:'))
+    print("SpringBoard/renderer surface operations", re.findall(
+        r"MiniIOSurface: ((?:SpringBoard|SBRendererService)\[\d+\] selector \d+)", text)[:20])
     layers = set(re.findall(r"MiniIOMobileFramebuffer: swap (\d+) layer \d+: surface ([1-9]\d*) \(", text))
     print("framebuffer layer records (swap, surface)", sorted(layers))
-    for mode in ("ca-display", "ca-context", "display", "graphics", "ca-display-late", "ca-context-late"):
+    print("HID plugin counts", re.findall(r"Loaded (\d+) HID plugins? \(/System/Library/HIDPlugins\)", text))
+    print("AttentionAwareness connections", re.findall(
+        r"backboardd\[\d+:\d+\].*?activating connection: mach=\w+ listener=(\w+) peer=(\w+) name=com\.apple\.AttentionAwareness\b", text))
+    print("SpringBoard display states", sorted(set(re.findall(
+        r"SpringBoard; reason: SB [^\n]*?displayState: (\w+)", text))))
+    for mode in ("ca-display", "ca-context", "display", "graphics", "ca-display-late", "ca-context-late",
+                 "image-codec", "image-codec-vcp"):
         start = re.search(rf"natrium graphics: start {mode} pid=(\d+)", text)
         if not start:
             print(mode, "not started or missing log")
@@ -180,7 +235,7 @@ def summarize(path):
         status = re.search(rf"natrium prefs hook: {mode} (exit=-?\d+|timeout)", text)
         print(mode, pid, status[1] if status else "no exit", "signal", signal[1] if signal else "-")
     for line in text.splitlines():
-        if any(s in line for s in ("natrium CA:", "opened by backboardd", "burning CPU!",
+        if any(s in line for s in ("natrium CA:", "natrium codec:", "opened by backboardd", "burning CPU!",
                                     "actual recent usage:", "crash backboardd[", "panic(")):
             print(line[:240])
     for match in re.finditer(r"process logd_helper\[(\d+)\] thread (\d+) caught burning CPU![^\n]*\n[^\n]*\n[^\n]*Thread lifetime cpu usage ([\d.]+)s, \(([\d.]+) user, ([\d.]+) sys\)", text):

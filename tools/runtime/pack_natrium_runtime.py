@@ -363,6 +363,29 @@ def build_root(base, dyld, probe, runtime, tools, work, cryptex=False):
                 (root / "private/etc").mkdir(parents=True, exist_ok=True)
                 (root / "private/etc/natrium-backboard").touch()
                 manifest += "100644\t0\t0\tprivate/etc/natrium-backboard\n"
+                if os.environ.get("NATRIUM_ATTENTION_FILTER") == "1":
+                    if not job["MachServices"].get("com.apple.AttentionAwareness"):
+                        raise ValueError("Missing backboard attention service")
+                    # The executable lives in the dyld cache; the HID scanner
+                    # discovers its factory from the original on-disk bundle.
+                    plugin = "System/Library/HIDPlugins/AttentionAwarenessFilter.plugin"
+                    for relative, digest in (
+                        (f"{plugin}/Info.plist", "e7e8cdb76746f8225838fa8b380bc12910d160b1ecb663cee0be71aeda92549e"),
+                        (f"{plugin}/_CodeSignature/CodeResources", "3c727b0f043e463c0227db49cef54c5567715986d08a46c98923c9bb73585e5a"),
+                        ("System/Library/PrivateFrameworks/AttentionAwareness.framework/Info.plist",
+                         "e18b50c198112652cc63d03f68b92e6c41b86e4b3ce19a27a8659f96f96ee2bb"),
+                    ):
+                        data = (source / relative).read_bytes()
+                        if hashlib.sha256(data).hexdigest() != digest:
+                            raise ValueError(f"Unexpected HID plugin resource: {relative}")
+                        if relative == f"{plugin}/Info.plist":
+                            config = plistlib.loads(data)
+                            if (config["CFBundleExecutable"] != "AttentionAwarenessFilter" or
+                                    "AttentionServiceEventFilterFactory" not in config["CFPlugInFactories"].values()):
+                                raise ValueError("Missing attention filter factory")
+                        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                        (root / relative).write_bytes(data)
+                        manifest += f"100644\t0\t0\t{relative}\n"
                 if os.environ.get("NATRIUM_BACKBOARD_EVENTS") == "1":
                     relative = "System/Library/BackBoard/EventProcessorConfiguration.plist"
                     data = (source / relative).read_bytes()
@@ -437,6 +460,93 @@ def build_root(base, dyld, probe, runtime, tools, work, cryptex=False):
                         (root / relative).write_bytes(data)
                         mode = "100755" if relative == executable else "100644"
                         manifest += f"{mode}\t0\t0\t{relative}\n"
+                if os.environ.get("NATRIUM_ADDRESSBOOK") == "1":
+                    directory = "System/Library/PrivateFrameworks/AddressBookLegacy.framework"
+                    entries = json.loads((source.parent / "ios165-contacts-files.json").read_text(encoding="utf-8"))
+                    defaults = [f"{directory}/{prefix}ABLocalizableDefaults.plist"
+                                for prefix in ("en.lproj/", "English.lproj/", "")]
+                    selected = [name for name in defaults if name in entries]
+                    if not selected:
+                        raise ValueError("Missing original AddressBookLegacy defaults")
+                    for relative in [f"{directory}/Info.plist", *selected]:
+                        data = (source / relative).read_bytes()
+                        if hashlib.sha256(data).hexdigest() != entries[relative]:
+                            raise ValueError(f"Unexpected AddressBookLegacy resource: {relative}")
+                        metadata = plistlib.loads(data)
+                        if not isinstance(metadata, dict) or not metadata:
+                            raise ValueError(f"Invalid AddressBookLegacy dictionary: {relative}")
+                        if relative.endswith("/Info.plist") and metadata.get("CFBundleIdentifier") != "com.apple.AddressBookLegacy":
+                            raise ValueError("Unexpected AddressBookLegacy identifier")
+                        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                        (root / relative).write_bytes(data)
+                        manifest += f"100644\t0\t0\t{relative}\n"
+                if os.environ.get("NATRIUM_UIKIT_INDEX") == "1":
+                    index = source.parent / "ios165-sectionindex-files.json"
+                    entries = json.loads(index.read_text(encoding="utf-8"))
+                    found = False
+                    for directory in ("System/Library/Frameworks/UIKit.framework",
+                                      "System/Library/PrivateFrameworks/UIKitCore.framework"):
+                        for suffix in ("Info.plist", "en.lproj/UITableViewLocalizedSectionIndex.plist",
+                                       "English.lproj/UITableViewLocalizedSectionIndex.plist",
+                                       "UITableViewLocalizedSectionIndex.plist"):
+                            relative = f"{directory}/{suffix}"
+                            if relative not in entries and suffix != "Info.plist":
+                                continue
+                            data = (source / relative).read_bytes()
+                            if hashlib.sha256(data).hexdigest() != entries[relative]:
+                                raise ValueError(f"Unexpected UIKit resource: {relative}")
+                            if suffix != "Info.plist":
+                                table = plistlib.loads(data)
+                                if not all(table.get(key) for key in ("UICollationKey", "UISectionTitles",
+                                                                     "UISectionStartStrings", "UIIndexTitles")):
+                                    raise ValueError(f"Incomplete UIKit section index: {relative}")
+                                found = True
+                            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                            (root / relative).write_bytes(data)
+                            manifest += f"100644\t0\t0\t{relative}\n"
+                    if not found:
+                        raise ValueError("No original UIKit section index")
+                if os.environ.get("NATRIUM_IMAGE_TYPES") == "1":
+                    relative = "System/Library/CoreServices/MobileCoreTypes.bundle/Info.plist"
+                    data = (source / relative).read_bytes()
+                    if hashlib.sha256(data).hexdigest() != "a1496f0e047d0619baec5bb8efce03c7260ef304135102280b2bf453ce89836d":
+                        raise ValueError("Unexpected MobileCoreTypes metadata")
+                    types = {item.get("UTTypeIdentifier") for item in plistlib.loads(data)["UTExportedTypeDeclarations"]}
+                    if not {"public.image", "public.png", "public.jpeg"} <= types:
+                        raise ValueError("Missing image type declarations")
+                    (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                    (root / relative).write_bytes(data)
+                    manifest += f"100644\t0\t0\t{relative}\n"
+                for flag, catalog, owners in (
+                    ("ICON", "mobileicons", ("MobileIcons",)),
+                    ("IMAGE", "image", ("ImageIO", "WallpaperKit", "SpringBoardHome")),
+                ):
+                    if os.environ.get(f"NATRIUM_{flag}_RESOURCES") != "1":
+                        continue
+                    index = source.parent / f"ios165-{catalog}-files.json"
+                    entries = json.loads(index.read_text(encoding="utf-8"))
+                    dirs = ["System/Library/" + ("Frameworks/" if owner == "ImageIO" else "PrivateFrameworks/")
+                            + owner + ".framework" for owner in owners]
+                    if not all(d + "/Info.plist" in entries for d in dirs):
+                        raise ValueError(f"Incomplete {catalog} resource index")
+                    if flag == "ICON":
+                        if not any(Path(k).name.startswith("DefaultIcon") for k in entries):
+                            raise ValueError("Missing MobileIcons DefaultIcon")
+                        entries["System/Library/PrivateFrameworks/IconServices.framework/Info.plist"] = (
+                            "190432fedcaceb4ea749cbcf9d3762131ea130159621ce0aa61947d9917470d6")
+                        dirs.append("System/Library/PrivateFrameworks/IconServices.framework")
+                    for relative, digest in sorted(entries.items()):
+                        if relative.startswith("System/Library/Frameworks/ImageIO.framework/PlugIns/"):
+                            continue  # The importer extension is a separate executable.
+                        path = Path(relative)
+                        if path.parent.as_posix() not in dirs or path.as_posix() != relative or ":" in relative:
+                            raise ValueError(f"Invalid resource path: {relative}")
+                        data = (source / relative).read_bytes()
+                        if not data or hashlib.sha256(data).hexdigest() != digest:
+                            raise ValueError(f"Unexpected resource: {relative}")
+                        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                        (root / relative).write_bytes(data)
+                        manifest += f"100644\t0\t0\t{relative}\n"
                 cc = "System/Library/PrivateFrameworks/ControlCenterServices.framework"
                 for name, digest in (
                     ("Info.plist", "2ac40d2b447282524d0f3804f63a9c8fee5349de27cd7da748904785c89fb380"),
@@ -568,6 +678,17 @@ def build_root(base, dyld, probe, runtime, tools, work, cryptex=False):
         (root / "etc").rmdir()
         manifest += "120777\t0\t0\tetc\tprivate/etc\n"
     options = []
+    langid = os.environ.get("NATRIUM_LANGID") == "1"
+    if langid:
+        if not icu_source or Path(icu_source).stat().st_size < 10_000_000:
+            raise ValueError("Language identification requires the full compressed ICU root")
+        relative = "usr/share/langid/langid.inv"
+        data = (Path(os.environ["NATRIUM_NATIVE_LOGD_DIR"]) / relative).read_bytes()
+        if hashlib.sha256(data).hexdigest() != "04b2c04c1117c7e561b2402a1a72d3ad46e2234b2c82d8cdab16ef0e8b23f432":
+            raise ValueError("Unexpected iOS 16.5 language identification data")
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_bytes(data)
+        manifest += f"100644\t0\t0\t{relative}\n"
     if icu_source:
         original = Path(icu_source)
         if original.name != "icudt70l.dat" or original.stat().st_size < 32:
@@ -579,7 +700,11 @@ def build_root(base, dyld, probe, runtime, tools, work, cryptex=False):
         manifest += f"100644\t0\t0\t{relative}\n"
         if original.stat().st_size >= 10_000_000:
             options.append("-z")
-            for directory in ("sbin", "bin", "usr/lib", "private", "System/Library/Filesystems"):
+            plain = ("sbin", "bin", "usr/lib", "private", "System/Library/Filesystems")
+            if langid:
+                options.extend(["--slack", "32"])
+                plain = ("usr/lib",)
+            for directory in plain:
                 options.extend(["--plain", directory])
     modes.write_text(manifest, encoding="utf-8", newline="\n")
     output = work / "ramdisk.apfs"

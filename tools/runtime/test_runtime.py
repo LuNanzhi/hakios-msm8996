@@ -1,14 +1,52 @@
 """Offline checks; no ADB or Apple files required."""
 import os
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import stage_natrium_ufs_runtime as stage
+import compare_natrium_backboard as report
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_crash_copies_and_stack_types(self):
+        msg = "SpringBoard[27:1] *** Terminating app due to uncaught exception 'test', reason: 'full'\n"
+        text = (msg + "*** First throw call stack:\n(0x1018 0x20)\n" + msg[:-5] + "\n"
+                "userabort: SpringBoard[28] aborts, shared cache slide 0x10; called from: 0x1020\n"
+                "hakios: crash SpringBoard[29] signal 11\nhakios:   frame 0: 1030\n")
+        out = StringIO()
+        with patch.object(report, "cache_images", return_value={0x1000: "Test"}), redirect_stdout(out):
+            report.springboard_exceptions(text, {"27": 16, "28": 16, "29": 16})
+        self.assertEqual(out.getvalue().count("] exception "), 1)
+        self.assertIn("reason: 'full'", out.getvalue())
+        self.assertIn("first throw Test+0x8 runtime:0x20", out.getvalue())
+        self.assertIn("abort stack Test+0x10", out.getvalue())
+        self.assertIn("fault stack Test+0x20", out.getvalue())
+
+    def test_display_and_codec_evidence(self):
+        raw = ("Loaded 1 HID plugin (/System/Library/HIDPlugins)\n"
+               "SpringBoard; reason: SB + backlight-on; displayState: on;\n"
+               "MiniIOMobileFramebuffer: swap 1 (#0): surfaces 0 0 0 0\n"
+               "natrium graphics: start image-codec-vcp pid=11\n"
+               "natrium prefs hook: image-codec-vcp exit=1\n"
+               "natrium codec: bitmap-vcp encoded=0 domain=PaperBoardImageEncoding code=2\n")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(report, "cache_images", return_value={}):
+            path = Path(tmp) / "console"
+            for extra, expected in (("", "[]"), ("MiniIOMobileFramebuffer: swap 2 layer 0: surface 8 (", "[('2', '8')]")):
+                path.write_text(raw + extra)
+                out = StringIO()
+                with redirect_stdout(out):
+                    report.summarize(path)
+                self.assertIn("framebuffer layer records (swap, surface) " + expected, out.getvalue())
+                self.assertIn("SpringBoard display states ['on']", out.getvalue())
+                self.assertIn("HID plugin counts ['1']", out.getvalue())
+                self.assertIn("image-codec-vcp 11 exit=1", out.getvalue())
+                self.assertIn("image-codec not started", out.getvalue())
+                self.assertIn("bitmap-vcp encoded=0", out.getvalue())
+
     def test_explicit_serial_required(self):
         with patch.dict(os.environ, {"NATRIUM_SERIAL": ""}):
             with self.assertRaises(ValueError):

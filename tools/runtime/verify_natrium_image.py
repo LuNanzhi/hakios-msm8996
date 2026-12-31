@@ -208,7 +208,8 @@ def loader_handoff(composed, kernel, dtb, ramdisk, expect_console=False, psci_st
         assert b"rd=md0" in cmdline.split()
         limits = [arg for arg in cmdline.split() if arg.startswith(b"loader_return_after=")]
         assert len(limits) == 1 and limits[0] in (
-            b"loader_return_after=90", b"loader_return_after=180", b"loader_return_after=360")
+            b"loader_return_after=90", b"loader_return_after=180", b"loader_return_after=360",
+            b"loader_return_after=540")
         print(f"Verified {len(ramdisk)}-byte APFS image at {rd_pa:#x} and md0 boot arguments")
     else:
         assert "RAMDisk" not in memmap and b"rd=md0" not in cmdline.split()
