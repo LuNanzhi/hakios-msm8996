@@ -6,16 +6,16 @@
 | --- | --- |
 | Device | Xiaomi Mi 5s Plus, codename `natrium` |
 | SoC | Qualcomm Snapdragon 821 (MSM8996Pro); `soc.dtsi` |
-| State | **Experimental.** SpringBoard reached lock-screen initialization on the phone. A visible iOS lock screen, a usable home screen and built-in app launches remain unverified. |
+| State | **Experimental.** The phone displayed “Press home to open”. Tapping the capacitive Home key produced no visible response. Unlocking and reaching the Home Screen remain unverified. |
 
-## iOS 16.5 runtime (2026-12-31)
+## iOS 16.5 runtime (2027-01-01)
 
 Use the [runtime branch](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime) for the loader, probes and [host tools](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime/tools/runtime).
 `main` retains the earlier board bring-up. See the [hardware test notes](notes/runtime.md) for build IDs, observations and remaining issues.
 
-**Latest device test `5296814397201`** ([CI build 52968143972](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/52968143972)): BackBoard loaded the AttentionAwareness filter. SpringBoard reported `displayState: on` and `digitizerEnabled: YES`. Both framebuffer swaps contained only zero surface IDs. No iOS frame was confirmed on the panel.
+**Latest device test `5301002635201`** ([CI build 53010026352](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/53010026352)): With verbose boot enabled and the direct test pattern disabled, the panel showed a white screen, a battery outline and a readable prompt. BackBoard submitted seven 1125×2436 BGRA layers across successive swaps. The previous console lock panic did not recur in this run.
 
-**Open issues:** SpringBoard aborted twice when it could not find the CoreEmoji bundle. The PNG probe passed. Encoding a generated bitmap produced no data with either the default encoder or a software HEVC encoder registered in a separate probe. The renderer dropped four image requests. Android was restored and the temporary file removed.
+**Open issues:** The clock and wallpaper were absent. The Apple boot logo, input delivery, unlock, the Home Screen and built-in apps still need hardware verification. Automated checks did not pass: the preferences write marker was missing, three Core Animation probes timed out and HEIC encoding failed. Android was restored and the temporary file removed.
 
 **Display:** A direct framebuffer test showed a ring, check mark and colour bars on the panel.
 Two processes independently verified 8,192 shared pixels each. These tests exercise different

@@ -460,6 +460,40 @@ def build_root(base, dyld, probe, runtime, tools, work, cryptex=False):
                         (root / relative).write_bytes(data)
                         mode = "100755" if relative == executable else "100644"
                         manifest += f"{mode}\t0\t0\t{relative}\n"
+                if os.environ.get("NATRIUM_SFUI") in ("1", "latin"):
+                    relative = "System/Library/Fonts/CoreUI/SFUI.ttf"
+                    entries = json.loads((source.parent / "ios165-font-files.json").read_text(encoding="utf-8"))
+                    data = (source.parent / "ios165-font-source" / relative).read_bytes()
+                    if data[:4] not in (b"ttcf", b"\0\1\0\0", b"OTTO") or hashlib.sha256(data).hexdigest() != entries[relative]:
+                        raise ValueError("Unexpected SFUI font")
+                    if os.environ["NATRIUM_SFUI"] == "latin":
+                        proof = json.loads((source.parent / "ios165-sfui-latin.json").read_text())
+                        data = (source.parent / "ios165-sfui-latin.ttf").read_bytes()
+                        if proof["source"] != entries[relative] or hashlib.sha256(data).hexdigest() != proof["subset"]:
+                            raise ValueError("Invalid SFUI subset")
+                    (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                    (root / relative).write_bytes(data)
+                    manifest += f"100644\t0\t0\t{relative}\n"
+                if os.environ.get("NATRIUM_COREEMOJI") == "1":
+                    directory = "System/Library/PrivateFrameworks/CoreEmoji.framework"
+                    entries = json.loads((source.parent / "ios165-coreemoji-files.json").read_text(encoding="utf-8"))
+                    info = f"{directory}/Info.plist"
+                    if info not in entries:
+                        raise ValueError("Missing CoreEmoji bundle metadata")
+                    for relative, digest in sorted(entries.items()):
+                        name = relative.removeprefix(directory + "/")
+                        if not name or name.startswith(".") or any(c in name for c in "/\\:\r\n\t"):
+                            raise ValueError(f"Invalid CoreEmoji resource path: {relative}")
+                        if relative != f"{directory}/{name}":
+                            raise ValueError("Unexpected CoreEmoji bundle location")
+                        data = (source / relative).read_bytes()
+                        if not data or hashlib.sha256(data).hexdigest() != digest:
+                            raise ValueError(f"Unexpected CoreEmoji resource: {relative}")
+                        if relative == info and plistlib.loads(data).get("CFBundleIdentifier") != "com.apple.CoreEmoji":
+                            raise ValueError("Unexpected CoreEmoji identifier")
+                        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+                        (root / relative).write_bytes(data)
+                        manifest += f"100644\t0\t0\t{relative}\n"
                 if os.environ.get("NATRIUM_ADDRESSBOOK") == "1":
                     directory = "System/Library/PrivateFrameworks/AddressBookLegacy.framework"
                     entries = json.loads((source.parent / "ios165-contacts-files.json").read_text(encoding="utf-8"))

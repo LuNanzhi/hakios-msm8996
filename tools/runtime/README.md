@@ -55,7 +55,7 @@ relative bundle paths to SHA-256 hex digests. `NATRIUM_ICU_DATA` points to the
 matching `icudt70l.dat`. `NATRIUM_PREFS_HOOK`, `NATRIUM_PREFS_PROBE` and
 `NATRIUM_GRAPHICS_PROBE` point to the corresponding CI artifacts.
 
-The latest desktop experiment sets these flags to `1`:
+The SpringBoard experiment sets these flags to `1`:
 `NATRIUM_VERIFY_FRESH_LOGS`, `NATRIUM_STOCK_LOGD_HELPER`, `NATRIUM_CONTAINER_MANAGER`,
 `NATRIUM_BACKBOARD`, `NATRIUM_BACKBOARD_ON_DEMAND`, `NATRIUM_BACKBOARD_EVENTS`,
 `NATRIUM_RUNNINGBOARD`, `NATRIUM_SPRINGBOARD`, `NATRIUM_DATAMIGRATOR`, `NATRIUM_LSD`
@@ -78,8 +78,28 @@ Use local JSON objects mapping paths relative to `NATRIUM_NATIVE_LOGD_DIR`
 | `NATRIUM_ADDRESSBOOK` | `ios165-contacts-files.json`: AddressBookLegacy Info.plist and `en.lproj/ABLocalizableDefaults.plist`. |
 | `NATRIUM_ATTENTION_FILTER` | AttentionAwareness.framework Info.plist and AttentionAwarenessFilter.plugin Info.plist and `_CodeSignature/CodeResources`. The executable is in the shared cache. |
 
+Test `5301002635201` also sets `NATRIUM_COREEMOJI=1` and `NATRIUM_SFUI=latin`.
+Keep these inputs outside Git, beside the other private manifests:
+
+- `ios165-coreemoji-files.json`: SHA-256 map for the top-level files in
+  `System/Library/PrivateFrameworks/CoreEmoji.framework` under `NATRIUM_NATIVE_LOGD_DIR`:
+  `Info.plist`, `emoji.dat`, `emojimeta.dat`, `emoji.bitmap`, `Emoticons.dat`,
+  `equivalences.plist` and `FindReplace-en.dat`.
+- `ios165-font-files.json`: map `System/Library/Fonts/CoreUI/SFUI.ttf` to the
+  original file's SHA-256. Place the matching file under `ios165-font-source/`
+  at that relative path. Run `prepare_sfui_subset.py` from the private manifest
+  directory with Python 3.13 and fonttools 4.69.1. Keep assertions enabled.
+  The local outputs `ios165-sfui-latin.ttf` and `ios165-sfui-latin.json` retain
+  ASCII and selected punctuation with nine weights. The full font (`NATRIUM_SFUI=1`)
+  exceeds this build's budget. No fonts or Apple assets are distributed here.
+
+The loader verifier requires `-v console_screen=1 natrium_console=1` in console
+mode. The [workflow helper](../natrium-console-handoff.py) applies the scroll
+change to the pinned kernel at build time. Check the panic summary even when
+nonzero layers are logged; confirm actual display and input on the phone.
+
 The latest CI loader sets a 540-second return timer. The local root contained
-315 files in 23,080,960 bytes, leaving 283,312 bytes before the bootloader
+323 files in 23,273,472 bytes, leaving 90,800 bytes before the bootloader
 device tree. Recalculate this margin on every build. The packer reads back the
 files when ICU is supplied. Software HEVC registration is local to a separate
 diagnostic process and does not change SpringBoard.

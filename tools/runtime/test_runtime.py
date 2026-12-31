@@ -12,6 +12,17 @@ import compare_natrium_backboard as report
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_panic_after_layer(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(report, "cache_images", return_value={}):
+            path = Path(tmp) / "console"
+            path.write_bytes(b"MiniIOMobileFramebuffer: swap 2 layer 0: surface 5 (\n"
+                             b"panic(cpu 0 caller 0x123): Ticket spinlock timeout\n\xff\x00")
+            out = StringIO()
+            with redirect_stdout(out):
+                report.summarize(path)
+            self.assertIn("XNU panic records (CPU, reason) [('0', 'Ticket spinlock timeout')]", out.getvalue())
+            self.assertIn("framebuffer layer records (swap, surface) [('2', '5')]", out.getvalue())
+
     def test_crash_copies_and_stack_types(self):
         msg = "SpringBoard[27:1] *** Terminating app due to uncaught exception 'test', reason: 'full'\n"
         text = (msg + "*** First throw call stack:\n(0x1018 0x20)\n" + msg[:-5] + "\n"

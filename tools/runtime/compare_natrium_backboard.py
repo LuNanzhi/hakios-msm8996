@@ -146,8 +146,10 @@ def springboard_exceptions(text, slides):
 
 
 def summarize(path):
-    text = path.read_text(errors="replace")
+    text = path.read_text(encoding="utf-8", errors="replace")
+    panics = re.findall(r"(?m)^panic\(cpu (\d+) caller [^:\n]+:\s*([^\n]{0,180})", text)
     print(path.name)
+    print("XNU panic records (CPU, reason)", panics)
     faults = {}
     slides = {}
     for pid, sig, pc, lr, slide in re.findall(

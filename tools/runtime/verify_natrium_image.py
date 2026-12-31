@@ -215,7 +215,10 @@ def loader_handoff(composed, kernel, dtb, ramdisk, expect_console=False, psci_st
         assert "RAMDisk" not in memmap and b"rd=md0" not in cmdline.split()
     if expect_console:
         assert video == (0x84000000, 0, 4320, 1080, 1920, 32)
-        assert {b"-v", b"console_screen=1", b"natrium_console=1"} <= set(cmdline.split())
+        flags = cmdline.split()
+        assert b"-v" in flags
+        assert [a for a in flags if a.startswith(b"console_screen=")] == [b"console_screen=1"]
+        assert [a for a in flags if a.startswith(b"natrium_console=")] == [b"natrium_console=1"]
         assert arm.mem_read(0x84000000, 1080 * 1920 * 4) == bytes(1080 * 1920 * 4)
         assert b"_hakios_natrium_console_init\0" in kernel
         assert 0x83401000 + 1080 * 1920 * 3 <= video[0]
