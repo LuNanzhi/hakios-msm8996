@@ -322,6 +322,36 @@ static int ca_client(int query_display)
 - (CGImageRef)CGImage;
 @end
 
+static void imageio_compare(CGImageRef image, const char *kind)
+{
+	void *io = dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO", RTLD_LAZY);
+	if (!io) { report("natrium codec: %s ImageIO unavailable\n", kind); return; }
+	CFTypeRef (*create)(CFMutableDataRef, CFStringRef, size_t, CFDictionaryRef) =
+	    dlsym(io, "CGImageDestinationCreateWithData");
+	void (*add)(CFTypeRef, CGImageRef, CFDictionaryRef) = dlsym(io, "CGImageDestinationAddImage");
+	bool (*finish)(CFTypeRef) = dlsym(io, "CGImageDestinationFinalize");
+	if (!create || !add || !finish) {
+		report("natrium codec: %s ImageIO symbols missing\n", kind);
+		return;
+	}
+	for (NSString *type in @[@"public.png", @"public.jpeg", @"public.heic"]) {
+		CFMutableDataRef data = CFDataCreateMutable(NULL, 0);
+		if (!data) return;
+		CFTypeRef dest = create(data, (__bridge CFStringRef)type, 1, NULL);
+		report("natrium codec: %s %s create=%d\n", kind, type.UTF8String, dest != NULL);
+		if (dest) {
+			add(dest, image, NULL);
+			report("natrium codec: %s %s add returned bytes=%ld\n", kind, type.UTF8String,
+			    (long)CFDataGetLength(data));
+			int ok = finish(dest);
+			report("natrium codec: %s %s finalize=%d bytes=%ld\n", kind, type.UTF8String,
+			    ok, (long)CFDataGetLength(data));
+			CFRelease(dest);
+		}
+		CFRelease(data);
+	}
+}
+
 /* Compare a file-backed PNG and a generated bitmap without submitting a frame. */
 static int image_roundtrip(Class cls, id<NatriumCodableImage> source, const char *kind)
 {
@@ -406,6 +436,7 @@ static int image_codec(int software)
 		report("natrium codec: %s encoded=%lu domain=%s code=%ld\n", kind,
 		    (unsigned long)encoded.length, error ? error.domain.UTF8String : "-", (long)error.code);
 	}
+	imageio_compare(image, kind);
 	CGImageRelease(image);
 	return fileOK && bitmapOK;
 }
