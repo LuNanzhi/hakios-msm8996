@@ -6,14 +6,16 @@
 | --- | --- |
 | Device | Xiaomi Mi 5s Plus, codename `natrium` |
 | SoC | Qualcomm Snapdragon 821 (MSM8996Pro); `soc.dtsi` |
-| State | **Experimental.** XNU has started selected iOS 16.5 services on hardware. SpringBoard reached FrontBoard initialization and connected to the main display. A usable home screen and built-in app launches remain unverified. |
+| State | **Experimental.** SpringBoard reached lock-screen initialization on the phone. A visible iOS lock screen, a usable home screen and built-in app launches remain unverified. |
 
-## iOS 16.5 runtime (2026-12-26)
+## iOS 16.5 runtime (2026-12-31)
 
 Use the [runtime branch](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime) for the loader, probes and [host tools](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime/tools/runtime).
 `main` retains the earlier board bring-up. See the [hardware test notes](notes/runtime.md) for build IDs, observations and remaining issues.
 
-**Latest run [51924090600](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/51924090600):** The renderer started but dropped image requests during decoding. SpringBoard aborted twice while preparing a generic application icon. No compositor layer submission was recorded.
+**Latest device test `5296814397201`** ([CI build 52968143972](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/52968143972)): BackBoard loaded the AttentionAwareness filter. SpringBoard reported `displayState: on` and `digitizerEnabled: YES`. Both framebuffer swaps contained only zero surface IDs. No iOS frame was confirmed on the panel.
+
+**Open issues:** SpringBoard aborted twice when it could not find the CoreEmoji bundle. The PNG probe passed. Encoding a generated bitmap produced no data with either the default encoder or a software HEVC encoder registered in a separate probe. The renderer dropped four image requests. Android was restored and the temporary file removed.
 
 **Display:** A direct framebuffer test showed a ring, check mark and colour bars on the panel.
 Two processes independently verified 8,192 shared pixels each. These tests exercise different

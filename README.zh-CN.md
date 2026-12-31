@@ -6,13 +6,15 @@
 | --- | --- |
 | 设备 | 小米 5s Plus，代号 `natrium` |
 | SoC | 高通骁龙 821（MSM8996Pro）；`soc.dtsi` |
-| 状态 | **实验阶段。** 真机上的 XNU 已启动部分 iOS 16.5 原版服务。SpringBoard 已完成 FrontBoard 初始化并连接主显示器。可操作桌面及自带应用启动仍待验证。 |
+| 状态 | **实验阶段。** 真机上的 SpringBoard 已进入锁屏初始化流程。实体屏幕显示 iOS 锁屏、桌面操作和自带应用启动仍待验证。 |
 
-## iOS 16.5 用户态进度（2026-12-26）
+## iOS 16.5 用户态进度（2026-12-31）
 
 [运行时分支](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime)包含加载器、探针和[主机工具](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime/tools/runtime)。`main` 保留早期板级启动代码。构建编号、真机验证结果和已知问题见[测试记录](notes/runtime.md)。
 
-**最新测试 [51924090600](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/51924090600)：** 渲染服务已启动，但因图像解码失败丢弃请求。SpringBoard 两次在准备通用应用图标时异常退出，未记录到合成器提交图层。
+**最新真机测试 `5296814397201`**（[云端构建 52968143972](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/52968143972)）：BackBoard 已加载注意力感知过滤器，SpringBoard 的显示状态变为 `on`，触摸输入标记变为 `digitizerEnabled: YES`。两次 framebuffer 交换的表面编号均为零，尚未确认实体屏幕显示 iOS 画面。
+
+**当前问题：** SpringBoard 两次因找不到 CoreEmoji 资源包而退出。原版 PNG 往返测试通过；动态位图在默认编码和独立探针注册软件 HEVC 编码器后均未生成图像数据。渲染服务丢弃了四次图像请求。手机已恢复 Android，暂存文件已清理。
 
 **显示：** 实体屏幕曾显示直接提交的圆环、对勾和彩条。两个进程分别核对了 8,192 个共享像素，均无误差。SpringBoard 合成输出和 iOS 界面的触摸操作仍需单独验证。
 
