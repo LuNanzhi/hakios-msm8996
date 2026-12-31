@@ -1,8 +1,25 @@
-# natrium · iOS 16.5 (20F66) · 2026-12-31
+# natrium · iOS 16.5 (20F66) · 2027-01-01
 
 [English](../README.md) · [中文](../README.zh-CN.md) · [运行时源码 / runtime source](https://github.com/LuNanzhi/hakios-msm8996/tree/natrium/xnu-ufs-runtime)
 
-## 真机记录
+## 最新真机结果 · Tests 7–10
+
+**第十轮照片中的底部提示为 “Press home to open”。** 轻触手机正面下方的电容式 Home 键后，用户没有看到响应。Android 下 `synaptics_dsx` 声明了 `KEY_HOME`，XNU 到 BackBoard 的按键事件传递仍未验证。画面为白底，未见时钟、壁纸或桌面。苹果启动图标及解锁流程仍待验证。
+
+| 轮次 / 本地编号 | 测试配置 | 实体屏幕与日志 |
+| --- | --- | --- |
+| 7 · `5296814397202` | [构建 52968143972](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/52968143972)，加入 7 个 CoreEmoji 资源文件 | 首次看到白底、电池轮廓及方框占位字。约 437 秒时提交 surface 5、7，未再记录 CoreEmoji 断言。缺少独立像素探针通过标记。 |
+| 8 · `5300070425701` | [构建 53000704257](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/53000704257)，加入 SFUI 拉丁字符子集和 ImageIO 对照探针 | 黑屏，显示状态仅记录到 off，首次交换为空。四项 CA 探针超时。 |
+| 9 · `5296814397203` | 第七轮构建加同一字体子集 | 黑屏。约 327 秒时驱动收到 surface 5，随即发生 `vcputc_lock` 超时。按同 UUID 内核符号解析，显示线程在 `gc_enable` 等锁，持锁核心在 `gc_scroll_up` 绘字。 |
+| 10 · `5301002635201` | [构建 53010026352](https://github.com/LuNanzhi/hakios-msm8996/actions/runs/53010026352) · [手机源码 72d491f](https://github.com/LuNanzhi/hakios-msm8996/commit/72d491fbbdacbb7c1e758edab4f45a76a5f47ca6) | 约 532.0–533.6 秒，交换 2–8 交替提交 surface 6、8（1125×2436 BGRA）。照片确认英文提示可读。未记录内核崩溃或 SpringBoard 异常退出。 |
+
+四轮均关闭直绘。第十轮在内核基线 `c62056c` 上由手机工作流应用[滚屏补丁](https://github.com/LuNanzhi/hakios-msm8996/blob/72d491fbbdacbb7c1e758edab4f45a76a5f47ca6/tools/natrium-console-handoff.py)，保留 `-v console_screen=1 natrium_console=1`。当图形接管已停用文字控制台时，正在滚动的代码在下一行提前结束滚动循环。未放宽锁超时。关闭文字输出的中间构建 `53009231445` 未在手机上运行。
+
+**验收限制：** 第十轮缺少偏好写入成功标记，四项 CA 探针中仅延迟远程上下文创建通过。默认进程和注册软件 HEVC 的对照进程中，PNG、JPEG 分别输出 278 和 775 字节；HEIC 目标创建成功，`CGImageDestinationFinalize` 失败，输出 0 字节。渲染服务两次解码失败，实际请求是否使用 HEIC 未确认。Android 已恢复，暂存已清理，ADB shell UID 为 2000。
+
+**Hardware evidence.** Test 7 showed placeholder glyphs. Test 8 had no nonzero layers. Test 9 received a layer but panicked during console handoff, with no visible UI. In test 10, the phone displayed “Press home to open” and a battery outline. Seven swaps carried nonzero surfaces. The capacitive Home key produced no visible response. The clock, wallpaper, boot logo, unlock and Home Screen remain unverified. Verbose boot stayed enabled. The earlier panic did not recur in this run. Automated checks still failed: the preferences write marker was absent, three CA probes timed out and HEIC finalization failed in both processes. Android was restored and staging removed.
+
+## 早期真机记录
 
 平台为小米 5s Plus（骁龙 821），使用 XNU 与选取的 iOS 16.5 用户态组件。测试采用临时启动和空白内存数据目录。GitHub Actions 编译结果与本地真机测试分别记录；同一构建可用于多次本地打包测试。
 
@@ -50,7 +67,7 @@ In test `5296814397201`, the original HID filter registered and the service acce
 connections. Both SpringBoard instances reached the display-on state and then aborted
 with `CoreEmoji framework bundle could not be found`. All four CA checks passed.
 RunningBoard exited with `EXC_GUARD` after a successful handshake. Both swaps contained
-only zero surface IDs. No lock screen or home screen has been confirmed on the panel.
+only zero surface IDs. No lock screen or home screen was confirmed in that run.
 
 The original PNG passed the dimension round trip. For a generated 64×64 bitmap,
 both probe processes returned zero encoded bytes (`PaperBoardImageEncoding`, code 2)
