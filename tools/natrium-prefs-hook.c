@@ -33,7 +33,7 @@ natrium_prefs_hook(void)
 	unsigned seconds = delay != NULL ? (unsigned)strtoul(delay, NULL, 10) : 70u;
 	static const char *const modes[] = { "ca-display", "ca-context", "display", "graphics",
 	    "write", "read", "distnote", "network", "osa", "ca-display-late", "ca-context-late",
-	    "image-codec", "present" };
+	    "image-codec", "image-codec-vcp", "present" };
 	char line[160];
 
 	sleep(seconds);
@@ -42,7 +42,7 @@ natrium_prefs_hook(void)
 	for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
 		int ca = !strncmp(modes[i], "ca-", 3);
 		if (ca && access("/etc/natrium-backboard", F_OK) != 0) continue;
-		int codec = !strcmp(modes[i], "image-codec");
+		int codec = !strcmp(modes[i], "image-codec") || !strcmp(modes[i], "image-codec-vcp");
 		if (codec && access("/System/Library/PrivateFrameworks/PaperBoardUI.framework/WallpaperLuminanceMap.png", R_OK)) continue;
 		int extra = ca || codec || !strcmp(modes[i], "display") || !strcmp(modes[i], "graphics") ||
 		    !strcmp(modes[i], "osa") || !strcmp(modes[i], "present");

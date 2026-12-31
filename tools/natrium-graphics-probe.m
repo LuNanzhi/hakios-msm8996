@@ -316,6 +316,7 @@ static int ca_client(int query_display)
 }
 
 @protocol NatriumCodableImage <NSObject>
++ (NSData *)dataRepresentationForImage:(CGImageRef)image error:(NSError **)error;
 - (id)initFromSourceData:(NSData *)data scale:(double)scale error:(NSError **)error;
 - (id)initWithCGImage:(CGImageRef)image scale:(double)scale error:(NSError **)error;
 - (CGImageRef)CGImage;
@@ -341,8 +342,31 @@ static int image_roundtrip(Class cls, id<NatriumCodableImage> source, const char
 	return ok;
 }
 
-static int image_codec(void)
+/* Registration is confined to this short-lived probe. Use the same codec
+ * registration interface as the project's camera compatibility component. */
+static int register_software_hevc(void)
 {
+	void *vt = dlopen("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox",
+	    RTLD_NOW | RTLD_GLOBAL);
+	void *codec = dlopen("/System/Library/VideoCodecs/VCPHEVC.videocodec", RTLD_NOW | RTLD_LOCAL);
+	void *create = codec ? dlsym(codec, "HEVCVideoEncoder_CreateInstance") : NULL;
+	int (*reg)(uint32_t, CFDictionaryRef, void *) = vt ? dlsym(vt, "VTRegisterVideoEncoderWithInfo") : NULL;
+	CFStringRef *identifier = vt ? dlsym(vt, "kVTVideoEncoderList_EncoderID") : NULL;
+	CFStringRef *name = vt ? dlsym(vt, "kVTVideoEncoderList_EncoderName") : NULL;
+	CFStringRef *hardware = vt ? dlsym(vt, "kVTVideoEncoderList_IsHardwareAccelerated") : NULL;
+	report("natrium codec: vt=%d vcp=%d create=%d register=%d keys=%d\n",
+	    vt != NULL, codec != NULL, create != NULL, reg != NULL, identifier && name && hardware);
+	if (!create || !reg || !identifier || !name || !hardware || !*identifier || !*name || !*hardware) return 0;
+	NSDictionary *info = @{(NSString *)*identifier: @"com.apple.videotoolbox.videoencoder.hevc.vcp",
+	    (NSString *)*name: @"HEVC (VCPHEVC, software)", (NSString *)*hardware: @NO};
+	int status = reg(0x68766331, (CFDictionaryRef)info, create);
+	report("natrium codec: software HEVC registration status=%d\n", status);
+	return status == 0;
+}
+
+static int image_codec(int software)
+{
+	if (software && !register_software_hevc()) return 0;
 	void *pb = dlopen("/System/Library/PrivateFrameworks/PaperBoardUI.framework/PaperBoardUI",
 	    RTLD_LAZY | RTLD_LOCAL);
 	Class cls = pb ? NSClassFromString(@"PBUICodableImage") : Nil;
@@ -374,7 +398,14 @@ static int image_codec(void)
 	NSError *error = nil;
 	id<NatriumCodableImage> obj = [(id<NatriumCodableImage>)[cls alloc] initWithCGImage:image scale:1.0 error:&error];
 	report("natrium codec: bitmap init=%d error=%ld\n", obj != nil, (long)error.code);
-	bitmapOK = image_roundtrip(cls, obj, "bitmap");
+	const char *kind = software ? "bitmap-vcp" : "bitmap";
+	bitmapOK = image_roundtrip(cls, obj, kind);
+	if ([cls respondsToSelector:@selector(dataRepresentationForImage:error:)]) {
+		error = nil;
+		NSData *encoded = [(Class<NatriumCodableImage>)cls dataRepresentationForImage:image error:&error];
+		report("natrium codec: %s encoded=%lu domain=%s code=%ld\n", kind,
+		    (unsigned long)encoded.length, error ? error.domain.UTF8String : "-", (long)error.code);
+	}
 	CGImageRelease(image);
 	return fileOK && bitmapOK;
 }
@@ -391,7 +422,8 @@ int main(int argc, char **argv)
 			if (!strcmp(argv[1], "present")) return display(1) ? 0 : 1;
 			if (!strcmp(argv[1], "graphics")) return graphics(argv[0]) ? 0 : 1;
 			if (!strcmp(argv[1], "osa")) return osa_paths() ? 0 : 1;
-			if (!strcmp(argv[1], "image-codec")) return image_codec() ? 0 : 1;
+			if (!strcmp(argv[1], "image-codec")) return image_codec(0) ? 0 : 1;
+			if (!strcmp(argv[1], "image-codec-vcp")) return image_codec(1) ? 0 : 1;
 			if (!strcmp(argv[1], "peer") && argc == 3) {
 				IOSurfaceID sid = (IOSurfaceID)strtoul(argv[2], NULL, 10);
 				IOSurfaceRef s = sid ? IOSurfaceLookup(sid) : NULL;
