@@ -584,12 +584,13 @@ void qcomloader_main(uint64_t dtb)
 
 	/* --- stage B1: the Apple device tree --- */
 	dt_begin(&w, "device-tree");
-	/* the identity-shaped properties XNU's user space reads (fixed placeholders until the IPSW
-	 * identity comes in a later stage): model and compatible as the iPhone 10,2 (iPhone 8 Plus,
-	 * 1080x1920 like this panel) */
-	dt_prop_str(&w, "model", "D201AP");
-	dt_prop_str(&w, "compatible", "D201AP");
-	dt_prop_str(&w, "target-type", "iPhone10,2");
+	/* Match the D22AP userland and logical display. Physical drivers still
+	 * select natrium via /chosen/darwin-board. No factory IDs imported. */
+	static const char compatible[] = "D22AP\0iPhone10,3\0AppleARM";
+	dt_prop_str(&w, "model", "iPhone10,3");
+	dt_prop(&w, "compatible", compatible, sizeof(compatible));
+	dt_prop_str(&w, "target-type", "D22");
+	dt_prop_str(&w, "target-sub-type", "D22AP");
 	dt_prop_str(&w, "platform-name", "t8015");
 	dt_prop_padded(&w, "serial-number", "F0F0000000000000", 32);
 	dt_prop_padded(&w, "mlb-serial-number", "F0F0000000000000", 32);
@@ -600,6 +601,10 @@ void qcomloader_main(uint64_t dtb)
 	dt_prop_u32(&w, "#size-cells", 2);
 
 	dt_begin(&w, "chosen");
+	static const uint32_t display_size[] = {1125, 2436};
+	dt_prop_u32(&w, "display-scale", 3);
+	dt_prop(&w, "display-size", display_size, sizeof(display_size));
+	dt_prop_u32(&w, "display-rotation", 0);
 	/* Development identity for the RAM-only root's preboot directory. */
 	static const uint8_t boot_manifest_hash[48] = {
 		0xf1, 0x25, 0xc0, 0x75, 0x6e, 0xf0, 0x3d, 0xf6,
@@ -656,6 +661,13 @@ void qcomloader_main(uint64_t dtb)
 	 * later getDTNVRAM() asserts gIOOptionsEntry != NULL).  Empty is enough,
 	 * as on hackios' own loader tree. */
 	dt_begin(&w, "options");
+	dt_end(&w);
+
+	dt_begin(&w, "product");
+	dt_prop_str(&w, "product-name", "iPhone X");
+	dt_prop_str(&w, "artwork-device-idiom", "phone");
+	dt_prop_u32(&w, "artwork-scale-factor", 3);
+	dt_prop_u32(&w, "artwork-device-subtype", 2436);
 	dt_end(&w);
 
 	/* --- stage B2: the platform nodes, msm8996 values from soc.dtsi --- */
@@ -951,7 +963,7 @@ void qcomloader_main(uint64_t dtb)
 					{
 						const char *suffix = ramdisk_prop
 #if QCOMLOADER_NATRIUM_CONSOLE
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=720 -v console_screen=1 natrium_console=1 natrium_rmi=1 keep_words=PASS,VirtualService,IOHIDEventSystemConnection,natrium-graphics,IOHIDVirtual,entitlement" QCOMLOADER_XNU_UFS_ARGS
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=720 -v console_screen=1 natrium_console=1 natrium_rmi=1 keep_words=PASS,VirtualService,IOHIDEventSystemConnection,natrium-graphics,mobilegestalt.xpc,MobileGestaltHelper,DeviceClass" QCOMLOADER_XNU_UFS_ARGS
 #else
 						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=540" QCOMLOADER_XNU_UFS_ARGS
 #endif

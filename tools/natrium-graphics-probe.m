@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <sys/time.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -461,6 +462,30 @@ static void home_trace(uint32_t stage, uint32_t value)
 	if (trace_fd >= 0 && write(trace_fd,&record,sizeof(record)) == (ssize_t)sizeof(record)) return;
 	report("natrium home: stage=%u value=%u\n",stage,value);
 }
+/* Only report comparisons for public model properties. Never query unit IDs. */
+static int identity_probe(void)
+{
+	trace_fd = open("/dev/hakios-touch",O_WRONLY);
+	char machine[64] = {0};
+	size_t size = sizeof(machine);
+	int matched = sysctlbyname("hw.machine",machine,&size,NULL,0)==0 &&
+	    size==sizeof("iPhone10,3") && !memcmp(machine,"iPhone10,3",size);
+	home_trace(23,matched);
+	void *lib = dlopen("/usr/lib/libMobileGestalt.dylib",RTLD_LAZY);
+	CFTypeRef (*answer)(CFStringRef) = lib ? dlsym(lib,"MGCopyAnswer") : NULL;
+	home_trace(24,answer ? 2 : lib ? 1 : 0);
+	if (!answer) return 1;
+	CFStringRef keys[] = {CFSTR("DeviceClass"), CFSTR("ProductType"), CFSTR("HWModelStr")};
+	CFStringRef expected[] = {CFSTR("iPhone"), CFSTR("iPhone10,3"), CFSTR("D22AP")};
+	for (unsigned i=0;i<3;i++) {
+		CFTypeRef value = answer(keys[i]);
+		unsigned code = !value ? 0 : CFEqual(value,expected[i]) ? 1 : CFEqual(value,CFSTR("iPod")) ? 2 : 3;
+		home_trace(25+i,code);
+		if (value) CFRelease(value);
+		matched &= code==1;
+	}
+	return matched ? 0 : 1;
+}
 static void home_notify(void *a, void *b, void *c, uint32_t n, CFDictionaryRef d)
 {
 	(void)a; (void)b; (void)c; (void)n; (void)d;
@@ -604,6 +629,7 @@ int main(int argc, char **argv)
 	@autoreleasepool {
 		@try {
 			if (!strcmp(argv[1], "home")) return home_bridge();
+			if (!strcmp(argv[1], "identity")) return identity_probe();
 			if (!strcmp(argv[1], "ca-display") || !strcmp(argv[1], "ca-display-late")) return ca_client(1) ? 0 : 1;
 			if (!strcmp(argv[1], "ca-context") || !strcmp(argv[1], "ca-context-late")) return ca_client(0) ? 0 : 1;
 			if (!strcmp(argv[1], "display")) return display(0) ? 0 : 1;
