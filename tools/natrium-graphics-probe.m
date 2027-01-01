@@ -451,17 +451,27 @@ struct home_callbacks {
 	CFTypeRef (*copy)(void *, void *, void *, CFStringRef);
 	void (*unused[3])(void);
 };
-static int home_open;
+struct home_state { CFDictionaryRef props; int opened; };
+static int trace_fd = -1;
+static void home_trace(uint32_t stage, uint32_t value)
+{
+	/* Diagnostic record, never a touch or a key. */
+	const struct { uint64_t time; uint32_t type,tag,stage,value; } record =
+	    {0,0,0x4e484f4d,stage,value};
+	if (trace_fd >= 0 && write(trace_fd,&record,sizeof(record)) == (ssize_t)sizeof(record)) return;
+	report("natrium home: stage=%u value=%u\n",stage,value);
+}
 static void home_notify(void *a, void *b, void *c, uint32_t n, CFDictionaryRef d)
 {
 	(void)a; (void)b; (void)c; (void)n; (void)d;
 }
 static Boolean home_set(void *a, void *b, void *c, CFStringRef key, CFTypeRef value)
 {
-	(void)a; (void)b; (void)c;
+	(void)a; (void)c;
 	if (key && value && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
 	    CFGetTypeID(value) == CFBooleanGetTypeID()) {
-		__atomic_store_n(&home_open, CFBooleanGetValue(value), __ATOMIC_RELEASE);
+		__atomic_store_n(&((struct home_state *)b)->opened, CFBooleanGetValue(value), __ATOMIC_RELEASE);
+		home_trace(6,CFBooleanGetValue(value));
 		report("natrium home: opened=%d\n", CFBooleanGetValue(value));
 	}
 	return true;
@@ -469,12 +479,15 @@ static Boolean home_set(void *a, void *b, void *c, CFStringRef key, CFTypeRef va
 static CFTypeRef home_copy(void *a, void *b, void *c, CFStringRef key)
 {
 	(void)a; (void)c;
-	CFTypeRef value = key ? CFDictionaryGetValue((CFDictionaryRef)b, key) : NULL;
+	CFTypeRef value = key ? CFDictionaryGetValue(((struct home_state *)b)->props, key) : NULL;
 	return value ? CFRetain(value) : NULL;
 }
 static int home_bridge(void)
 {
+	trace_fd = open("/dev/hakios-touch",O_WRONLY);
+	home_trace(1,getuid());
 	void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+	home_trace(2,io != NULL);
 	if (!io) { report("natrium home: IOKit unavailable\n"); return 1; }
 	void *(*client)(CFAllocatorRef,int,CFDictionaryRef) = dlsym(io,"IOHIDEventSystemClientCreateWithType");
 	void (*schedule)(void *,dispatch_queue_t) = dlsym(io,"IOHIDEventSystemClientScheduleWithDispatchQueue");
@@ -484,6 +497,8 @@ static int home_bridge(void)
 	    dlsym(io,"IOHIDEventCreateKeyboardEvent");
 	void (*set)(CFTypeRef,uint32_t,CFIndex) = dlsym(io,"IOHIDEventSetIntegerValue");
 	Boolean (*send)(void *,CFTypeRef) = dlsym(io,"IOHIDVirtualServiceClientDispatchEvent");
+	Boolean (*remove_service)(void *) = dlsym(io,"IOHIDVirtualServiceClientRemove");
+	home_trace(3,(client?1:0)|(schedule?2:0)|(create?4:0)|(key?8:0)|(set?16:0)|(send?32:0)|(remove_service?64:0));
 	if (!client || !schedule || !create || !key || !set || !send) {
 		report("natrium home: symbols %d%d%d%d%d%d\n", !!client,!!schedule,!!create,!!key,!!set,!!send);
 		return 1;
@@ -494,17 +509,31 @@ static int home_bridge(void)
 	    @"Built-In":@YES,@"Product":@"Natrium Home",@"Manufacturer":@"HakiOS",
 	    @"Transport":@"I2C",@"VendorID":@0,@"ProductID":@0};
 	void *service = NULL;
-	for (int type=4; type>=3 && !service; --type) {
+	static struct home_state states[12];
+	struct home_state *active = NULL;
+	for (int i=0; i<12 && !active; i++) {
+		int type = 4-(i%2);
+		if (i) sleep(4);
+		home_trace(4,type);
 		void *system = client(NULL,type,NULL);
-		if (!system) continue;
+		if (!system) { home_trace(5,0); continue; }
 		schedule(system,dispatch_queue_create("natrium.home",NULL));
-		service = create(system,(CFDictionaryRef)props,&callbacks,NULL,(void *)props);
+		states[i].props = (CFDictionaryRef)props;
+		service = create(system,(CFDictionaryRef)props,&callbacks,NULL,&states[i]);
+		home_trace(5,service ? 2 : 1);
 		report("natrium home: type=%d service=%d\n",type,service != NULL);
+		if (!service) { CFRelease(system); continue; }
+		for (int j=0; j<80 && !__atomic_load_n(&states[i].opened,__ATOMIC_ACQUIRE); ++j) usleep(100000);
+		if (__atomic_load_n(&states[i].opened,__ATOMIC_ACQUIRE)) { active=&states[i]; break; }
+		home_trace(7,i+1);
+		if (!remove_service || !remove_service(service)) break;
+		CFRelease(service);
+		CFRelease(system);
+		service=NULL;
 	}
-	if (!service) return 1;
-	for (int i=0; i<600 && !__atomic_load_n(&home_open,__ATOMIC_ACQUIRE); ++i) usleep(100000);
-	if (!__atomic_load_n(&home_open,__ATOMIC_ACQUIRE)) { report("natrium home: open timeout\n"); return 1; }
+	if (!active) { home_trace(8,0); return 1; }
 	int fd = open("/dev/hakios-touch",O_RDONLY);
+	home_trace(9,fd<0 ? (uint32_t)errno : 0);
 	if (fd < 0) { report("natrium home: device errno=%d\n",errno); return 1; }
 	struct { uint64_t time; uint32_t type,button,x,y; } sample;
 	uint64_t start = mach_absolute_time();
@@ -513,14 +542,17 @@ static int home_bridge(void)
 	for (;;) {
 		ssize_t n = read(fd,&sample,sizeof(sample));
 		if (n<0 && errno==EINTR) continue;
-		if (n!=(ssize_t)sizeof(sample)) break;
+		if (n!=(ssize_t)sizeof(sample)) { home_trace(10,n<0 ? (uint32_t)errno : 0); break; }
 		if (sample.time < start || sample.button!=4 || (sample.type!=4 && sample.type!=5)) continue;
 		int down = sample.type==4;
 		if (held==down) continue;
+		home_trace(11,sample.type);
+		if (!__atomic_load_n(&active->opened,__ATOMIC_ACQUIRE)) { home_trace(12,0); break; }
 		CFTypeRef event = key(NULL,sample.time,0x0c,0x40,down,0);
-		if (!event) break;
+		if (!event) { home_trace(13,0); break; }
 		set(event,4,1);
 		Boolean ok = send(service,event);
+		home_trace(14,(down?2:0)|(ok?1:0));
 		CFRelease(event);
 		report("natrium home: %s dispatch=%d\n",down?"down":"up",ok);
 		if (!ok) break;

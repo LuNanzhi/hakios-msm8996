@@ -25,6 +25,16 @@ note(const char *text)
 	}
 }
 
+static void home_status(unsigned stage, unsigned value)
+{
+	int fd = open("/dev/hakios-touch", O_WRONLY);
+	if (fd < 0) return;
+	const struct { unsigned long long time; unsigned type,tag,stage,value; } record =
+	    {0,0,0x4e484f4d,stage,value};
+	(void)write(fd, &record, sizeof(record));
+	close(fd);
+}
+
 __attribute__((constructor))
 static void
 natrium_prefs_hook(void)
@@ -45,7 +55,7 @@ natrium_prefs_hook(void)
 		int codec = !strcmp(modes[i], "image-codec") || !strcmp(modes[i], "image-codec-vcp");
 		if (codec && access("/System/Library/PrivateFrameworks/PaperBoardUI.framework/WallpaperLuminanceMap.png", R_OK)) continue;
 		int home = !strcmp(modes[i], "home");
-		if (home && access("/etc/natrium-home", F_OK) != 0) continue;
+		if (home && access("/etc/natrium-home", F_OK) != 0) { home_status(15,errno); continue; }
 		int extra = home || ca || codec || !strcmp(modes[i], "display") || !strcmp(modes[i], "graphics") ||
 		    !strcmp(modes[i], "osa") || !strcmp(modes[i], "present");
 		if (!strcmp(modes[i], "present") && access("/etc/natrium-present", F_OK) != 0) continue;
@@ -54,6 +64,7 @@ natrium_prefs_hook(void)
 		char *argv[] = { (char *)program, (char *)modes[i], NULL };
 		pid_t pid = 0;
 		int rc = posix_spawn(&pid, program, NULL, NULL, argv, environ);
+		if (home) home_status(rc ? 16 : 17,rc ? rc : pid);
 
 		if (rc != 0) {
 			snprintf(line, sizeof(line), "natrium prefs hook: spawn %s failed rc=%d\n",
@@ -75,6 +86,7 @@ natrium_prefs_hook(void)
 			for (unsigned n = 0; n < 10 && waitpid(pid, &status, WNOHANG) == 0; ++n)
 				usleep(100000);
 		} else if (got == pid) {
+			if (home) home_status(18,(unsigned)status);
 			int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 			snprintf(line, sizeof(line), "natrium prefs hook: %s exit=%d\n", modes[i], code);
 			note(line);
