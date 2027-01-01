@@ -482,10 +482,13 @@ static CFTypeRef home_copy(void *a, void *b, void *c, CFStringRef key)
 	CFTypeRef value = key ? CFDictionaryGetValue(((struct home_state *)b)->props, key) : NULL;
 	return value ? CFRetain(value) : NULL;
 }
-static int home_bridge(void)
+static struct home_state *ready_state;
+static void *ready_service;
+static CFTypeRef (*make_key)(CFAllocatorRef,uint64_t,uint32_t,uint32_t,Boolean,uint32_t);
+static void (*mark_key)(CFTypeRef,uint32_t,CFIndex);
+static Boolean (*send_key)(void *,CFTypeRef);
+static int register_home(void)
 {
-	trace_fd = open("/dev/hakios-touch",O_WRONLY);
-	home_trace(1,getuid());
 	void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
 	home_trace(2,io != NULL);
 	if (!io) { report("natrium home: IOKit unavailable\n"); return 1; }
@@ -508,18 +511,28 @@ static int home_bridge(void)
 	    @"DeviceUsage":@1,@"DeviceUsagePairs":@[@{@"DeviceUsagePage":@12,@"DeviceUsage":@1}],
 	    @"Built-In":@YES,@"Product":@"Natrium Home",@"Manufacturer":@"HakiOS",
 	    @"Transport":@"I2C",@"VendorID":@0,@"ProductID":@0};
+	CFArrayRef (*services)(void *) = dlsym(io,"IOHIDEventSystemClientCopyServices");
 	void *service = NULL;
 	static struct home_state states[12];
 	struct home_state *active = NULL;
 	for (int i=0; i<12 && !active; i++) {
 		int type = 4-(i%2);
-		if (i) sleep(4);
+		if (i) sleep(i%2 ? 5 : 65);
 		home_trace(4,type);
 		void *system = client(NULL,type,NULL);
 		if (!system) { home_trace(5,0); continue; }
-		schedule(system,dispatch_queue_create("natrium.home",NULL));
+		dispatch_queue_t queue = dispatch_queue_create("natrium.home",NULL);
+		schedule(system,queue);
+		sleep(2);
+		if (services && type==3) {
+			CFArrayRef list = services(system);
+			home_trace(19,list ? (uint32_t)CFArrayGetCount(list)+1 : 0);
+			if (list) CFRelease(list);
+		}
 		states[i].props = (CFDictionaryRef)props;
+		errno=0;
 		service = create(system,(CFDictionaryRef)props,&callbacks,NULL,&states[i]);
+		if (!service) home_trace(20,errno);
 		home_trace(5,service ? 2 : 1);
 		report("natrium home: type=%d service=%d\n",type,service != NULL);
 		if (!service) { CFRelease(system); continue; }
@@ -532,11 +545,31 @@ static int home_bridge(void)
 		service=NULL;
 	}
 	if (!active) { home_trace(8,0); return 1; }
+	make_key=key;
+	mark_key=set;
+	send_key=send;
+	ready_service=service;
+	__atomic_store_n(&ready_state,active,__ATOMIC_RELEASE);
+	return 0;
+}
+static void home_worker(void *context)
+{
+	(void)context;
+	@autoreleasepool {
+		@try { (void)register_home(); }
+		@catch (NSException *exception) { (void)exception; home_trace(21,1); }
+	}
+}
+static int home_bridge(void)
+{
+	trace_fd = open("/dev/hakios-touch",O_WRONLY);
+	home_trace(1,getuid());
 	int fd = open("/dev/hakios-touch",O_RDONLY);
 	home_trace(9,fd<0 ? (uint32_t)errno : 0);
 	if (fd < 0) { report("natrium home: device errno=%d\n",errno); return 1; }
 	struct { uint64_t time; uint32_t type,button,x,y; } sample;
 	uint64_t start = mach_absolute_time();
+	dispatch_async_f(dispatch_queue_create("natrium.home.registration",NULL),NULL,home_worker);
 	int held = 0;
 	report("natrium home: physical input ready\n");
 	for (;;) {
@@ -545,13 +578,15 @@ static int home_bridge(void)
 		if (n!=(ssize_t)sizeof(sample)) { home_trace(10,n<0 ? (uint32_t)errno : 0); break; }
 		if (sample.time < start || sample.button!=4 || (sample.type!=4 && sample.type!=5)) continue;
 		int down = sample.type==4;
-		if (held==down) continue;
 		home_trace(11,sample.type);
+		struct home_state *active = __atomic_load_n(&ready_state,__ATOMIC_ACQUIRE);
+		if (!active) { home_trace(22,sample.type); continue; }
+		if (held==down) continue;
 		if (!__atomic_load_n(&active->opened,__ATOMIC_ACQUIRE)) { home_trace(12,0); break; }
-		CFTypeRef event = key(NULL,sample.time,0x0c,0x40,down,0);
+		CFTypeRef event = make_key(NULL,sample.time,0x0c,0x40,down,0);
 		if (!event) { home_trace(13,0); break; }
-		set(event,4,1);
-		Boolean ok = send(service,event);
+		mark_key(event,4,1);
+		Boolean ok = send_key(ready_service,event);
 		home_trace(14,(down?2:0)|(ok?1:0));
 		CFRelease(event);
 		report("natrium home: %s dispatch=%d\n",down?"down":"up",ok);

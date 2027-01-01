@@ -41,14 +41,15 @@ natrium_prefs_hook(void)
 {
 	const char *delay = getenv("NATRIUM_HOOK_DELAY");
 	unsigned seconds = delay != NULL ? (unsigned)strtoul(delay, NULL, 10) : 70u;
-	static const char *const modes[] = { "ca-display", "ca-context", "display", "graphics",
+	static const char *const modes[] = { "home", "ca-display", "ca-context", "display", "graphics",
 	    "write", "read", "distnote", "network", "osa", "ca-display-late", "ca-context-late",
-	    "image-codec", "image-codec-vcp", "present", "home" };
+	    "image-codec", "image-codec-vcp", "present" };
 	char line[160];
 
 	sleep(seconds);
 	unsetenv("DYLD_INSERT_LIBRARIES");
 	unsetenv("NATRIUM_HOOK_DELAY");
+	pid_t home_pid = 0;
 	for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
 		int ca = !strncmp(modes[i], "ca-", 3);
 		if (ca && access("/etc/natrium-backboard", F_OK) != 0) continue;
@@ -60,11 +61,18 @@ natrium_prefs_hook(void)
 		    !strcmp(modes[i], "osa") || !strcmp(modes[i], "present");
 		if (!strcmp(modes[i], "present") && access("/etc/natrium-present", F_OK) != 0) continue;
 		const char *program = extra ? "/bin/natrium-graphics-probe" : "/bin/natrium-prefs-probe";
-		if (extra && access(program, F_OK) != 0) break;
+		if (extra && access(program, F_OK) != 0) {
+			if (home) { home_status(16,errno); continue; }
+			break;
+		}
 		char *argv[] = { (char *)program, (char *)modes[i], NULL };
 		pid_t pid = 0;
 		int rc = posix_spawn(&pid, program, NULL, NULL, argv, environ);
-		if (home) home_status(rc ? 16 : 17,rc ? rc : pid);
+		if (home) {
+			home_status(rc ? 16 : 17,rc ? rc : pid);
+			if (!rc) home_pid = pid;
+			continue;
+		}
 
 		if (rc != 0) {
 			snprintf(line, sizeof(line), "natrium prefs hook: spawn %s failed rc=%d\n",
@@ -74,7 +82,7 @@ natrium_prefs_hook(void)
 		}
 		int status = 0;
 		pid_t got = 0;
-		for (unsigned tick = 0; tick < (home ? 7200u : ca ? 150u : codec ? 600u : 200u); ++tick) {
+		for (unsigned tick = 0; tick < (ca ? 150u : codec ? 600u : 200u); ++tick) {
 			got = waitpid(pid, &status, WNOHANG);
 			if (got == pid || (got < 0 && errno != EINTR)) break;
 			usleep(100000);
@@ -86,12 +94,17 @@ natrium_prefs_hook(void)
 			for (unsigned n = 0; n < 10 && waitpid(pid, &status, WNOHANG) == 0; ++n)
 				usleep(100000);
 		} else if (got == pid) {
-			if (home) home_status(18,(unsigned)status);
 			int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 			snprintf(line, sizeof(line), "natrium prefs hook: %s exit=%d\n", modes[i], code);
 			note(line);
 		}
 		sleep(1);
+	}
+	if (home_pid > 0) {
+		int status = 0;
+		pid_t got;
+		do { got = waitpid(home_pid,&status,0); } while (got < 0 && errno == EINTR);
+		if (got == home_pid) home_status(18,(unsigned)status);
 	}
 	_exit(0);
 }
