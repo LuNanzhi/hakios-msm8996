@@ -7,6 +7,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <dispatch/dispatch.h>
 #include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -441,12 +443,100 @@ static int image_codec(int software)
 	return fileOK && bitmapOK;
 }
 
+/* One physical Home button only. No timer-generated key events. */
+struct home_callbacks {
+	uint64_t version;
+	void (*notify)(void *, void *, void *, uint32_t, CFDictionaryRef);
+	Boolean (*set)(void *, void *, void *, CFStringRef, CFTypeRef);
+	CFTypeRef (*copy)(void *, void *, void *, CFStringRef);
+	void (*unused[3])(void);
+};
+static int home_open;
+static void home_notify(void *a, void *b, void *c, uint32_t n, CFDictionaryRef d)
+{
+	(void)a; (void)b; (void)c; (void)n; (void)d;
+}
+static Boolean home_set(void *a, void *b, void *c, CFStringRef key, CFTypeRef value)
+{
+	(void)a; (void)b; (void)c;
+	if (key && value && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
+	    CFGetTypeID(value) == CFBooleanGetTypeID()) {
+		__atomic_store_n(&home_open, CFBooleanGetValue(value), __ATOMIC_RELEASE);
+		report("natrium home: opened=%d\n", CFBooleanGetValue(value));
+	}
+	return true;
+}
+static CFTypeRef home_copy(void *a, void *b, void *c, CFStringRef key)
+{
+	(void)a; (void)c;
+	CFTypeRef value = key ? CFDictionaryGetValue((CFDictionaryRef)b, key) : NULL;
+	return value ? CFRetain(value) : NULL;
+}
+static int home_bridge(void)
+{
+	void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
+	if (!io) { report("natrium home: IOKit unavailable\n"); return 1; }
+	void *(*client)(CFAllocatorRef,int,CFDictionaryRef) = dlsym(io,"IOHIDEventSystemClientCreateWithType");
+	void (*schedule)(void *,dispatch_queue_t) = dlsym(io,"IOHIDEventSystemClientScheduleWithDispatchQueue");
+	void *(*create)(void *,CFDictionaryRef,const struct home_callbacks *,void *,void *) =
+	    dlsym(io,"IOHIDVirtualServiceClientCreateWithCallbacks");
+	CFTypeRef (*key)(CFAllocatorRef,uint64_t,uint32_t,uint32_t,Boolean,uint32_t) =
+	    dlsym(io,"IOHIDEventCreateKeyboardEvent");
+	void (*set)(CFTypeRef,uint32_t,CFIndex) = dlsym(io,"IOHIDEventSetIntegerValue");
+	Boolean (*send)(void *,CFTypeRef) = dlsym(io,"IOHIDVirtualServiceClientDispatchEvent");
+	if (!client || !schedule || !create || !key || !set || !send) {
+		report("natrium home: symbols %d%d%d%d%d%d\n", !!client,!!schedule,!!create,!!key,!!set,!!send);
+		return 1;
+	}
+	static const struct home_callbacks callbacks = {2,home_notify,home_set,home_copy,{NULL,NULL,NULL}};
+	NSDictionary *props = @{@"PrimaryUsagePage":@12,@"PrimaryUsage":@1,@"DeviceUsagePage":@12,
+	    @"DeviceUsage":@1,@"DeviceUsagePairs":@[@{@"DeviceUsagePage":@12,@"DeviceUsage":@1}],
+	    @"Built-In":@YES,@"Product":@"Natrium Home",@"Manufacturer":@"HakiOS",
+	    @"Transport":@"I2C",@"VendorID":@0,@"ProductID":@0};
+	void *service = NULL;
+	for (int type=4; type>=3 && !service; --type) {
+		void *system = client(NULL,type,NULL);
+		if (!system) continue;
+		schedule(system,dispatch_queue_create("natrium.home",NULL));
+		service = create(system,(CFDictionaryRef)props,&callbacks,NULL,(void *)props);
+		report("natrium home: type=%d service=%d\n",type,service != NULL);
+	}
+	if (!service) return 1;
+	for (int i=0; i<600 && !__atomic_load_n(&home_open,__ATOMIC_ACQUIRE); ++i) usleep(100000);
+	if (!__atomic_load_n(&home_open,__ATOMIC_ACQUIRE)) { report("natrium home: open timeout\n"); return 1; }
+	int fd = open("/dev/hakios-touch",O_RDONLY);
+	if (fd < 0) { report("natrium home: device errno=%d\n",errno); return 1; }
+	struct { uint64_t time; uint32_t type,button,x,y; } sample;
+	uint64_t start = mach_absolute_time();
+	int held = 0;
+	report("natrium home: physical input ready\n");
+	for (;;) {
+		ssize_t n = read(fd,&sample,sizeof(sample));
+		if (n<0 && errno==EINTR) continue;
+		if (n!=(ssize_t)sizeof(sample)) break;
+		if (sample.time < start || sample.button!=4 || (sample.type!=4 && sample.type!=5)) continue;
+		int down = sample.type==4;
+		if (held==down) continue;
+		CFTypeRef event = key(NULL,sample.time,0x0c,0x40,down,0);
+		if (!event) break;
+		set(event,4,1);
+		Boolean ok = send(service,event);
+		CFRelease(event);
+		report("natrium home: %s dispatch=%d\n",down?"down":"up",ok);
+		if (!ok) break;
+		held=down;
+	}
+	close(fd);
+	return 1;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) return 2;
 	report("natrium graphics: start %s pid=%d\n", argv[1], getpid());
 	@autoreleasepool {
 		@try {
+			if (!strcmp(argv[1], "home")) return home_bridge();
 			if (!strcmp(argv[1], "ca-display") || !strcmp(argv[1], "ca-display-late")) return ca_client(1) ? 0 : 1;
 			if (!strcmp(argv[1], "ca-context") || !strcmp(argv[1], "ca-context-late")) return ca_client(0) ? 0 : 1;
 			if (!strcmp(argv[1], "display")) return display(0) ? 0 : 1;

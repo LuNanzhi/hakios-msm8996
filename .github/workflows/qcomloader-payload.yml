@@ -72,6 +72,8 @@ jobs:
           /usr/lib/llvm-20/bin/ld64.lld -arch arm64 -platform_version 2 16.5 16.5 -syslibroot "$sdk" -dylib -lSystem -install_name /usr/lib/natrium-task-ports.dylib -no_adhoc_codesign -o phone/boot/qcomloader/natrium-task-ports.dylib "$RUNNER_TEMP/task_ports.o"
       - name: Preserve verbose boot and finish scrolling on graphics handoff
         run: python3 phone/tools/natrium-console-handoff.py kernel
+      - name: Wire natrium RMI4 physical input
+        run: python3 phone/tools/natrium-input-overlay.py kernel
       - name: Build the XNU kernel
         run: |
           XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$GITHUB_WORKSPACE/sdks/iPhoneOS16.5.sdk \

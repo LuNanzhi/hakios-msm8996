@@ -33,7 +33,7 @@ natrium_prefs_hook(void)
 	unsigned seconds = delay != NULL ? (unsigned)strtoul(delay, NULL, 10) : 70u;
 	static const char *const modes[] = { "ca-display", "ca-context", "display", "graphics",
 	    "write", "read", "distnote", "network", "osa", "ca-display-late", "ca-context-late",
-	    "image-codec", "image-codec-vcp", "present" };
+	    "image-codec", "image-codec-vcp", "present", "home" };
 	char line[160];
 
 	sleep(seconds);
@@ -44,7 +44,9 @@ natrium_prefs_hook(void)
 		if (ca && access("/etc/natrium-backboard", F_OK) != 0) continue;
 		int codec = !strcmp(modes[i], "image-codec") || !strcmp(modes[i], "image-codec-vcp");
 		if (codec && access("/System/Library/PrivateFrameworks/PaperBoardUI.framework/WallpaperLuminanceMap.png", R_OK)) continue;
-		int extra = ca || codec || !strcmp(modes[i], "display") || !strcmp(modes[i], "graphics") ||
+		int home = !strcmp(modes[i], "home");
+		if (home && access("/etc/natrium-home", F_OK) != 0) continue;
+		int extra = home || ca || codec || !strcmp(modes[i], "display") || !strcmp(modes[i], "graphics") ||
 		    !strcmp(modes[i], "osa") || !strcmp(modes[i], "present");
 		if (!strcmp(modes[i], "present") && access("/etc/natrium-present", F_OK) != 0) continue;
 		const char *program = extra ? "/bin/natrium-graphics-probe" : "/bin/natrium-prefs-probe";
@@ -61,7 +63,7 @@ natrium_prefs_hook(void)
 		}
 		int status = 0;
 		pid_t got = 0;
-		for (unsigned tick = 0; tick < (ca ? 150u : codec ? 600u : 200u); ++tick) {
+		for (unsigned tick = 0; tick < (home ? 7200u : ca ? 150u : codec ? 600u : 200u); ++tick) {
 			got = waitpid(pid, &status, WNOHANG);
 			if (got == pid || (got < 0 && errno != EINTR)) break;
 			usleep(100000);
