@@ -84,6 +84,7 @@ struct payload_info {
 	const uint8_t *ramdisk;
 	uint32_t kernel_size;
 	uint32_t ramdisk_size;
+	uint32_t packed;
 };
 
 /* 1: stage D - load the XNU segments and jump to its entry. Off by default: the payload probe
@@ -453,6 +454,84 @@ static void set_boot_command_line(struct boot_args *args, unsigned int cpu_count
 	dest[length] = 0;
 }
 
+/* The pinned kernel's RAM disk destination is unused until segment loading
+ * finishes. Stage the uncompressed file there, never beyond the incoming disk. */
+#define KERNEL_STAGE_PA 0x9758c000ULL
+static int unpack_kernel(struct payload_info *info)
+{
+	const uint8_t *s = info->kernel, *end = s + info->kernel_size;
+	uint32_t length, checksum;
+	uint8_t *base = (uint8_t *)(uintptr_t)KERNEL_STAGE_PA, *out = base;
+	if (info->kernel_size < 9 || !info->ramdisk) return 0;
+	memcpy(&length, s, 4);
+	memcpy(&checksum, s+4, 4);
+	s += 8;
+	if (length < sizeof(struct mach_header_64) || length > info->ramdisk_size ||
+	    length > 0x1400000 || info->ramdisk_size > 0x2000000) return 0;
+	uint8_t *limit = base + length;
+	while (s < end) {
+		unsigned token = *s++, literal = token >> 4, match = (token & 15) + 4;
+		if (literal == 15) {
+			unsigned extra;
+			do {
+				if (s == end || literal > length) return 0;
+				extra = *s++;
+				literal += extra;
+			} while (extra == 255);
+		}
+		if (literal > (uintptr_t)(end-s) || literal > (uintptr_t)(limit-out)) return 0;
+		memcpy(out, s, literal);
+		out += literal;
+		s += literal;
+		if (s == end) break;
+		if (end-s < 2) return 0;
+		unsigned distance = s[0] | ((unsigned)s[1] << 8);
+		s += 2;
+		if (!distance || distance > (uintptr_t)(out-base)) return 0;
+		if (match == 19) {
+			unsigned extra;
+			do {
+				if (s == end || match > length) return 0;
+				extra = *s++;
+				match += extra;
+			} while (extra == 255);
+		}
+		if (match > (uintptr_t)(limit-out)) return 0;
+		const uint8_t *from = out-distance;
+		while (match--) *out++ = *from++;
+	}
+	if (out != limit) return 0;
+	uint32_t lo = 1, hi = 0;
+	for (uint32_t i = 0; i < length; ++i) {
+		lo = (lo + base[i]) % 65521;
+		hi = (hi + lo) % 65521;
+	}
+	if (((hi << 16) | lo) != checksum) return 0;
+	const struct mach_header_64 *mh = (const struct mach_header_64 *)base;
+	if (mh->magic != MH_MAGIC_64 || mh->sizeofcmds > length-sizeof(*mh)) return 0;
+	uint64_t pos = sizeof(*mh), high = 0;
+	for (uint32_t i = 0; i < mh->ncmds; i++) {
+		if (pos + sizeof(struct load_command) > sizeof(*mh)+mh->sizeofcmds) return 0;
+		const struct load_command *lc = (const struct load_command *)(base+pos);
+		if (lc->cmdsize < sizeof(*lc) || pos+lc->cmdsize > sizeof(*mh)+mh->sizeofcmds) return 0;
+		if (lc->cmd == LC_SEGMENT_64) {
+			if (lc->cmdsize < sizeof(struct segment_command_64)) return 0;
+			const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+			if (sg->vmsize) {
+				uint64_t pa = sg->vmaddr - 0xFFFFFFF004000000ULL + 0x93000000ULL;
+				if (pa < 0x93000000ULL || pa >= KERNEL_STAGE_PA || sg->vmsize > KERNEL_STAGE_PA-pa ||
+				    sg->filesize > sg->vmsize || sg->fileoff > length || sg->filesize > length-sg->fileoff) return 0;
+				if (pa+sg->vmsize > high) high = pa+sg->vmsize;
+			}
+		}
+		pos += lc->cmdsize;
+	}
+	if (((high+0x3fff) & ~0x3fffULL) != KERNEL_STAGE_PA) return 0;
+	info->kernel = base;
+	info->kernel_size = length;
+	return 1;
+}
+
 static struct payload_info read_payload(const struct payload_header *header)
 {
 	struct payload_info info = {0};
@@ -476,7 +555,9 @@ static struct payload_info read_payload(const struct payload_header *header)
 			break;
 		}
 		memcpy(name, entry->name, sizeof(entry->name));
-		if (str_eq(name, "kernel")) {
+		if (str_eq(name, "kernel") || str_eq(name, "kernel-lz4")) {
+			if (info.kernel) return (struct payload_info){0};
+			info.packed = str_eq(name, "kernel-lz4");
 			info.kernel = data;
 			info.kernel_size = entry->size;
 		} else if (str_eq(name, "ramdisk")) {
@@ -558,6 +639,14 @@ void qcomloader_main(uint64_t dtb)
 		return;
 	}
 #endif
+	if (info.packed) {
+		if (!unpack_kernel(&info)) {
+			plog_puts("kernel-lz4 validation failed\n");
+			arm_watchdog();
+			return;
+		}
+		plog_puts("kernel-lz4 verified\n");
+	}
 	uint32_t cpu_ids[4];
 	unsigned int cpu_count = natrium_cpu_list(cpu_ids, mpidr);
 #if QCOMLOADER_CPU_LIMIT > 1 || QCOMLOADER_UFS_SURVEY || QCOMLOADER_UFS_GPT

@@ -486,6 +486,37 @@ static int identity_probe(void)
 	}
 	return matched ? 0 : 1;
 }
+@protocol NatriumKitImage
++ (id)kitImageNamed:(NSString *)name;
++ (id)imageNamed:(NSString *)name inBundle:(NSBundle *)bundle compatibleWithTraitCollection:(id)traits;
+- (CGImageRef)CGImage;
+@end
+static void map_result(unsigned stage, id<NatriumKitImage> image)
+{
+	CGImageRef cg = image ? [image CGImage] : NULL;
+	home_trace(stage,!image ? 0 : !cg ? 1 :
+	    CGImageGetWidth(cg)==256 && CGImageGetHeight(cg)==1 ? 3 : 2);
+}
+static int artwork_probe(void)
+{
+	trace_fd = open("/dev/hakios-touch",O_WRONLY);
+	NSString *path = @"/System/Library/PrivateFrameworks/UIKitCore.framework/Artwork.bundle";
+	NSBundle *bundle = [NSBundle bundleWithPath:path];
+	home_trace(28,(bundle?1:0)|([bundle pathForResource:@"Assets" ofType:@"car"]?2:0)|
+	    ([bundle executablePath]?4:0));
+	void *kit = dlopen("/System/Library/Frameworks/UIKit.framework/UIKit",RTLD_LAZY);
+	Class<NatriumKitImage> cls = (Class<NatriumKitImage>)NSClassFromString(@"UIImage");
+	home_trace(29,(kit?1:0)|(cls?2:0));
+	if (!cls) return 1;
+	NSString *name = @"UICoverSheetButtonLuminanceMap";
+	@try { map_result(30,[cls kitImageNamed:name]); }
+	@catch (NSException *e) { (void)e; home_trace(30,4); }
+	if (bundle) {
+		@try { map_result(31,[cls imageNamed:name inBundle:bundle compatibleWithTraitCollection:nil]); }
+		@catch (NSException *e) { (void)e; home_trace(31,4); }
+	}
+	return 0;
+}
 static void home_notify(void *a, void *b, void *c, uint32_t n, CFDictionaryRef d)
 {
 	(void)a; (void)b; (void)c; (void)n; (void)d;
@@ -630,6 +661,7 @@ int main(int argc, char **argv)
 		@try {
 			if (!strcmp(argv[1], "home")) return home_bridge();
 			if (!strcmp(argv[1], "identity")) return identity_probe();
+			if (!strcmp(argv[1], "artwork")) return artwork_probe();
 			if (!strcmp(argv[1], "ca-display") || !strcmp(argv[1], "ca-display-late")) return ca_client(1) ? 0 : 1;
 			if (!strcmp(argv[1], "ca-context") || !strcmp(argv[1], "ca-context-late")) return ca_client(0) ? 0 : 1;
 			if (!strcmp(argv[1], "display")) return display(0) ? 0 : 1;
