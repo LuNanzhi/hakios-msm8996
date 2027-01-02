@@ -123,7 +123,7 @@ static const struct {
 	char magic[8];
 	uint32_t count, blocks;
 	uint32_t extents[128][2];
-} natrium_ufs_map = { .magic = "NATAPFS1" };
+} natrium_ufs_map = { .magic = "NATAPFS1" }, natrium_system_map = { .magic = "NATSYS01" };
 #else
 #define QCOMLOADER_XNU_UFS_ARGS ""
 #endif
@@ -713,6 +713,7 @@ void qcomloader_main(uint64_t dtb)
 	dt_prop_str(&w, "darwin-board", "natrium");
 #ifdef QCOMLOADER_XNU_UFS
 	dt_prop(&w, "natrium-ufs-apfs", &natrium_ufs_map, sizeof(natrium_ufs_map));
+	dt_prop(&w, "natrium-ufs-system", &natrium_system_map, sizeof(natrium_system_map));
 #endif
 	dt_prop_u32(&w, "embedded-panic-log-size", 0x80000);
 	dt_add_nvram(&w);
@@ -1052,7 +1053,7 @@ void qcomloader_main(uint64_t dtb)
 					{
 						const char *suffix = ramdisk_prop
 #if QCOMLOADER_NATRIUM_CONSOLE
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=720 -v console_screen=1 natrium_console=1 natrium_rmi=1 keep_words=PASS,VirtualService,IOHIDEventSystemConnection,natrium-graphics,mobilegestalt.xpc,MobileGestaltHelper,DeviceClass" QCOMLOADER_XNU_UFS_ARGS
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=720 -v console_screen=1 natrium_console=1 natrium_rmi=1 keep_words=PASS,FAIL,passed,VirtualService,IOHIDEventSystemConnection,natrium-graphics,mobilegestalt.xpc,MobileGestaltHelper,DeviceClass" QCOMLOADER_XNU_UFS_ARGS
 #else
 						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=540" QCOMLOADER_XNU_UFS_ARGS
 #endif
