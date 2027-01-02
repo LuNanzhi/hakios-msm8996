@@ -132,6 +132,7 @@ bool IOHIDEventService::configure(bool screen) {
 	    setProperty("PrimaryUsage",use) && setProperty("DeviceUsagePage",pg) && setProperty("DeviceUsage",use);
 	OSSafeReleaseNULL(pg); OSSafeReleaseNULL(use); OSSafeReleaseNULL(pair); OSSafeReleaseNULL(pairs);
 	return ok && setProperty(kIOUserClientClassKey,"NatriumHIDClient") &&
+	    setProperty("HIDServiceSupport",kOSBooleanTrue) &&
 	    setProperty("Built-In",kOSBooleanTrue) && setProperty("Transport","I2C") &&
 	    setProperty("Manufacturer","Synaptics") && setProperty("Product",screen?"Natrium Touch":"Natrium Home") &&
 	    setProperty("VendorID",0x06cb,32) && setProperty("ProductID",screen?1:2,32) &&
