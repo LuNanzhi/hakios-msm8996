@@ -33,6 +33,10 @@ public:
 	unsigned traces;
 	NatContacts contacts;
 	NatHand frame;
+	struct Motion {
+		unsigned startY, accepted;
+		bool bottom, rose, failed;
+	} motion[10];
 	bool initWithTask(task_t task, void *security, UInt32 type, OSDictionary *properties) APPLE_KEXT_OVERRIDE {
 		if (type!=0x65737563 || !IOUserClient::initWithTask(task,security,type,properties)) return false;
 		OSObject *access=copyClientEntitlement(task,"com.apple.hid.system.user-access-service");
@@ -89,7 +93,7 @@ public:
 	}
 	void detachReader() {
 		if (device->reader==this) device->reader=nullptr;
-		active=false; keyDown=false; contacts={};
+		active=false; keyDown=false; contacts={}; bzero(motion,sizeof(motion));
 	}
 	void disconnect() {
 		if (!device) return;
@@ -175,7 +179,22 @@ extern "C" void NatriumHIDPost(unsigned type,unsigned slot,unsigned x,unsigned y
 			NatHand &report=c->frame;
 			bzero(&report,sizeof(report));
 			n=c->contacts.encode(report,now,sender,type,slot,x,y);
-			if (n) ok=c->queue->enqueue(&report,n);
+			if (n) {
+				ok=c->queue->enqueue(&report,n);
+				/* Only aggregate the physical stream. No coordinates in logs
+				 * and no alteration of edge flags, timing or positions. */
+				NatriumHIDClient::Motion &m=c->motion[slot];
+				if (type==1) m={y,0,y*812>=778*65535,false,false};
+				m.failed|=!ok;
+				if (type==2 && ok) {
+					if (m.accepted<255) ++m.accepted;
+					if (m.startY>y+8192u) m.rose=true;
+				}
+				if (type==3 && c->traces<64) {
+					hakios_tl("NatHID motion bottom=%u moved=%u rose=%u failed=%u\n",
+					    (unsigned)m.bottom,m.accepted,(unsigned)m.rose,(unsigned)m.failed);
+				}
+			}
 		} else if (c->keyDown!=(type==4)) {
 			NatKey report={{now,sender,16,0,1},{32,3,16,0},12,64,(unsigned)(type==4),0,0};
 			n=sizeof(report);
