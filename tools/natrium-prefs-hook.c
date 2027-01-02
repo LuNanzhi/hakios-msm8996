@@ -41,7 +41,7 @@ natrium_prefs_hook(void)
 {
 	const char *delay = getenv("NATRIUM_HOOK_DELAY");
 	unsigned seconds = delay != NULL ? (unsigned)strtoul(delay, NULL, 10) : 70u;
-	static const char *const modes[] = { "home", "ca-display", "ca-context", "display", "graphics",
+	static const char *const modes[] = { "setup-watch", "ca-display", "ca-context", "display", "graphics",
 	    "write", "read", "distnote", "network", "osa", "ca-display-late", "ca-context-late",
 	    "identity", "artwork", "image-codec", "image-codec-vcp", "present" };
 	char line[160];
@@ -55,24 +55,23 @@ natrium_prefs_hook(void)
 		if (ca && access("/etc/natrium-backboard", F_OK) != 0) continue;
 		int codec = !strcmp(modes[i], "image-codec") || !strcmp(modes[i], "image-codec-vcp");
 		if (codec && access("/System/Library/PrivateFrameworks/PaperBoardUI.framework/WallpaperLuminanceMap.png", R_OK)) continue;
-		int home = !strcmp(modes[i], "home");
-		if (home) continue; /* The native board HID service owns physical input. */
+		int watcher = !strcmp(modes[i], "setup-watch");
 		int identity = !strcmp(modes[i], "identity");
 		if (identity && access("/usr/libexec/MobileGestaltHelper",X_OK) != 0) continue;
 		int artwork = !strcmp(modes[i], "artwork");
 		if (artwork && access("/System/Library/PrivateFrameworks/UIKitCore.framework/Artwork.bundle/Assets.car",R_OK)) continue;
-		int extra = artwork || identity || home || ca || codec || !strcmp(modes[i], "display") || !strcmp(modes[i], "graphics") ||
+		int extra = artwork || identity || watcher || ca || codec || !strcmp(modes[i], "display") || !strcmp(modes[i], "graphics") ||
 		    !strcmp(modes[i], "osa") || !strcmp(modes[i], "present");
 		if (!strcmp(modes[i], "present") && access("/etc/natrium-present", F_OK) != 0) continue;
 		const char *program = extra ? "/bin/natrium-graphics-probe" : "/bin/natrium-prefs-probe";
 		if (extra && access(program, F_OK) != 0) {
-			if (home) { home_status(16,errno); continue; }
+			if (watcher) { home_status(16,errno); continue; }
 			break;
 		}
 		char *argv[] = { (char *)program, (char *)modes[i], NULL };
 		pid_t pid = 0;
 		int rc = posix_spawn(&pid, program, NULL, NULL, argv, environ);
-		if (home) {
+		if (watcher) {
 			home_status(rc ? 16 : 17,rc ? rc : pid);
 			if (!rc) home_pid = pid;
 			continue;

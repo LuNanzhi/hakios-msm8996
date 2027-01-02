@@ -17,6 +17,8 @@
 #include <sys/wait.h>
 #include <sys/time.h>
 #include <sys/sysctl.h>
+#include <sys/stat.h>
+#include <signal.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -462,6 +464,124 @@ static void home_trace(uint32_t stage, uint32_t value)
 	if (trace_fd >= 0 && write(trace_fd,&record,sizeof(record)) == (ssize_t)sizeof(record)) return;
 	report("natrium home: stage=%u value=%u\n",stage,value);
 }
+/* Read-only LaunchServices observations. No app launch, registration or database writes. */
+@protocol NatriumAppProxy <NSObject>
++ (id)applicationProxyForIdentifier:(NSString *)identifier;
+- (BOOL)isInstalled;
+- (NSString *)bundleIdentifier;
+- (NSURL *)bundleURL;
+- (NSString *)applicationType;
+@end
+
+static void setup_note(unsigned kind, unsigned value)
+{
+	home_trace(0,(kind<<16)|(value&65535u));
+}
+
+static void setup_lookup(Class<NatriumAppProxy> cls, NSString *identifier, unsigned kind)
+{
+	unsigned bits=0;
+	@try {
+		id<NatriumAppProxy> proxy=[cls applicationProxyForIdentifier:identifier];
+		if (proxy) bits|=1;
+		if ([proxy respondsToSelector:@selector(isInstalled)]) {
+			bits|=2;
+			if ([proxy isInstalled]) bits|=4;
+		}
+		if ([proxy respondsToSelector:@selector(bundleIdentifier)] &&
+		    [[proxy bundleIdentifier] isEqualToString:identifier]) bits|=8;
+		if ([proxy respondsToSelector:@selector(bundleURL)]) {
+			NSURL *url=[proxy bundleURL];
+			if ([url isFileURL]) {
+				bits|=16;
+				NSString *path=[url path];
+				if ([path isEqualToString:@"/Applications/Setup.app"]) bits|=32;
+				if ([path isEqualToString:@"/System/Applications/Setup.app"]) bits|=64;
+				if (access([path fileSystemRepresentation],R_OK)==0) bits|=128;
+			}
+		}
+		if ([proxy respondsToSelector:@selector(applicationType)] &&
+		    [[proxy applicationType] isEqualToString:@"System"]) bits|=256;
+	} @catch (NSException *e) { (void)e; bits|=512; }
+	setup_note(kind,bits);
+}
+
+static int setup_query(void)
+{
+	trace_fd=open("/dev/hakios-touch",O_WRONLY);
+	struct stat alias, resolved;
+	unsigned bits=0;
+	if (lstat("/Applications",&alias)==0 && S_ISLNK(alias.st_mode)) bits|=1;
+	if (stat("/Applications/Setup.app",&alias)==0 && S_ISDIR(alias.st_mode)) bits|=2;
+	if (access("/Applications/Setup.app/Setup",X_OK)==0) bits|=4;
+	if (access("/Applications/Setup.app/Info.plist",R_OK)==0) bits|=8;
+	if ((bits&2) && stat("/System/Applications/Setup.app",&resolved)==0 &&
+	    alias.st_dev==resolved.st_dev && alias.st_ino==resolved.st_ino) bits|=16;
+	if (access("/System/Library/PrivateFrameworks/SetupAssistant.framework/budd",X_OK)==0) bits|=32;
+	setup_note(1,bits);
+	void *core=dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices",RTLD_LOCAL|RTLD_LAZY);
+	Class<NatriumAppProxy> cls=(Class<NatriumAppProxy>)NSClassFromString(@"LSApplicationProxy");
+	BOOL ready=[cls respondsToSelector:@selector(applicationProxyForIdentifier:)];
+	setup_note(2,(core?1:0)|(cls?2:0)|(ready?4:0));
+	if (!ready) return 2;
+	setup_lookup(cls,@"com.apple.purplebuddy",3);
+	setup_lookup(cls,@"com.apple.springboard",4);
+	setup_lookup(cls,@"org.hakios.natrium.absent-control",5);
+	return 0;
+}
+
+static int setup_watch(void)
+{
+	trace_fd=open("/dev/hakios-touch",O_WRONLY);
+	int (*list)(void *,int)=dlsym(RTLD_DEFAULT,"proc_listallpids");
+	int (*name)(int,void *,uint32_t)=dlsym(RTLD_DEFAULT,"proc_name");
+	setup_note(6,(list?1:0)|(name?2:0));
+	pid_t child=0;
+	unsigned last=0xffff, observations=0;
+	for (unsigned tick=0;tick<550;tick++) {
+		if (tick==15 || tick==160 || tick==400) {
+			char *args[]={"/bin/natrium-graphics-probe","setup-query",NULL};
+			setup_note(7,tick);
+			int rc=posix_spawn(&child,args[0],NULL,NULL,args,environ);
+			if (rc) { child=0; setup_note(8,(unsigned)rc); }
+		}
+		if (child>0) {
+			int status=0;
+			pid_t got=waitpid(child,&status,WNOHANG);
+			if (got==child) {
+				setup_note(9,WIFEXITED(status)?(unsigned)WEXITSTATUS(status):256u);
+				child=0;
+			} else if (got<0 && errno!=EINTR) {
+				child=0; setup_note(9,257);
+			} else if (tick==45 || tick==190 || tick==430) {
+				(void)kill(child,SIGKILL);
+				setup_note(9,258);
+			}
+		}
+		if (list && name) {
+			pid_t ids[256]={0};
+			int count=list(ids,sizeof(ids));
+			unsigned seen=0;
+			for (int i=0;i<count && i<256;i++) {
+				char command[64]={0};
+				if (ids[i]<=0 || name(ids[i],command,sizeof(command))<=0) continue;
+				if (!strcmp(command,"SpringBoard")) seen|=1;
+				if (!strcmp(command,"lsd")) seen|=2;
+				if (!strcmp(command,"Setup")) seen|=4;
+				if (!strcmp(command,"budd")) seen|=8;
+			}
+			if (count>=256) seen|=16;
+			if (count<=0) seen|=32;
+			if (seen!=last && observations<40) {
+				setup_note(10,seen); last=seen; observations++;
+			}
+		}
+		sleep(1);
+	}
+	setup_note(11,observations);
+	return 0;
+}
+
 /* Only report comparisons for public model properties. Never query unit IDs. */
 static int identity_probe(void)
 {
@@ -746,6 +866,8 @@ int main(int argc, char **argv)
 	report("natrium graphics: start %s pid=%d\n", argv[1], getpid());
 	@autoreleasepool {
 		@try {
+			if (!strcmp(argv[1], "setup-query")) return setup_query();
+			if (!strcmp(argv[1], "setup-watch")) return setup_watch();
 			if (!strcmp(argv[1], "home")) return home_bridge();
 			if (!strcmp(argv[1], "identity")) return identity_probe();
 			if (!strcmp(argv[1], "artwork")) return artwork_probe();
