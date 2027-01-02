@@ -1053,7 +1053,7 @@ void qcomloader_main(uint64_t dtb)
 					{
 						const char *suffix = ramdisk_prop
 #if QCOMLOADER_NATRIUM_CONSOLE
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=720 -v console_screen=1 natrium_console=1 natrium_rmi=1 keep_words=PASS,FAIL,passed,VirtualService,IOHIDEventSystemConnection,natrium-graphics,mobilegestalt.xpc,MobileGestaltHelper,DeviceClass" QCOMLOADER_XNU_UFS_ARGS
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=720 -v console_screen=1 natrium_console=1 natrium_rmi=1 keep_words=trace:,Home,client.event-dispatch,VirtualService,natrium-system,natrium-apfs,smoke:,runtime:,F12" QCOMLOADER_XNU_UFS_ARGS
 #else
 						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=540" QCOMLOADER_XNU_UFS_ARGS
 #endif
@@ -1164,11 +1164,14 @@ void qcom_return_c(uint64_t log_pa, uint64_t len, uint64_t reason)
 	plog_dec(len);
 	plog_puts(" ---\n");
 
-	if (log_pa >= 0x80000000ULL && log_pa < 0x100000000ULL && len > 0 && len < 0x100000ULL) {
+	/* Match loader_return.c's 1536 KiB source. Keep the tail, including
+	 * the selected lines replayed on return, in the smaller ramoops ring. */
+	if (log_pa >= 0x93000000ULL && log_pa < 0xfff00000ULL && len > 0 &&
+	    len <= 1536ULL * 1024 && len <= 0xfff00000ULL - log_pa) {
 		const volatile char *p = (const volatile char *)(uintptr_t)log_pa;
 		uint64_t i;
-
-		for (i = 0; i < len; i++) {
+		uint64_t capacity = PLOG_CAP - 128;
+		for (i = len > capacity ? len - capacity : 0; i < len; i++) {
 			plog_putc(p[i]);
 		}
 		if (len != 0 && p[len - 1] != '\n') {
