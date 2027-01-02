@@ -56,7 +56,7 @@ natrium_prefs_hook(void)
 		int codec = !strcmp(modes[i], "image-codec") || !strcmp(modes[i], "image-codec-vcp");
 		if (codec && access("/System/Library/PrivateFrameworks/PaperBoardUI.framework/WallpaperLuminanceMap.png", R_OK)) continue;
 		int home = !strcmp(modes[i], "home");
-		if (home && access("/etc/natrium-home", F_OK) != 0) { home_status(15,errno); continue; }
+		if (home) continue; /* The native board HID service owns physical input. */
 		int identity = !strcmp(modes[i], "identity");
 		if (identity && access("/usr/libexec/MobileGestaltHelper",X_OK) != 0) continue;
 		int artwork = !strcmp(modes[i], "artwork");

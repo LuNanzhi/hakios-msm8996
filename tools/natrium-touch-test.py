@@ -61,3 +61,28 @@ with TemporaryDirectory() as temp:
     subprocess.run(["cc","-std=c11","-Wall","-Werror","-x","c","-","-o",str(exe)],
                    input=test,text=True,check=True)
     subprocess.run([str(exe)],check=True)
+    native = r"""
+#include <cassert>
+#include "natrium-hid-report.h"
+int main(){
+    NatContacts c={};
+    NatHand h={};
+    assert(!c.encode(h,1,1,2,0,0,0));
+    assert(!c.encode(h,1,1,1,10,0,0));
+    assert(c.encode(h,1,17,1,0,32000,65535)==236);
+    assert(h.q.sender==17 && h.q.count==2 && h.digits[1].mask==0x803 && h.digits[1].y==65536);
+    h={}; assert(c.encode(h,2,17,2,0,32000,22000)==236 && h.digits[1].mask==0x804);
+    for(unsigned i=1;i<10;i++){
+        h={};assert(c.encode(h,3,17,1,i,33000,30000)==28+104*(i+2));
+        assert(h.digits[i+1].index==i+1 && h.digits[i+1].mask==3);
+    }
+    for(unsigned i=0;i<10;i++){
+        h={};assert(c.encode(h,4,17,3,i,35000,22000)==28+104*(11-i));
+        assert((h.digits[0].event.flags & 0x30000)==(i==9 ? 0u : 0x30000u));
+    }
+    assert(!c.encode(h,5,17,3,0,0,0));
+}
+"""
+    subprocess.run(["c++","-std=c++17","-Wall","-Werror","-I",str(Path(__file__).parent),
+                    "-x","c++","-","-o",str(exe)],input=native,text=True,check=True)
+    subprocess.run([str(exe)],check=True)

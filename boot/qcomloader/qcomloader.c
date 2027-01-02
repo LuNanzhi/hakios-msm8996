@@ -1053,7 +1053,7 @@ void qcomloader_main(uint64_t dtb)
 					{
 						const char *suffix = ramdisk_prop
 #if QCOMLOADER_NATRIUM_CONSOLE
-						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=720 -v console_screen=1 natrium_console=1 natrium_rmi=1 keep_words=trace:,Home,client.event-dispatch,VirtualService,natrium-system,natrium-apfs,smoke:,runtime:,F12" QCOMLOADER_XNU_UFS_ARGS
+						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=720 -v console_screen=1 natrium_console=1 natrium_rmi=1 keep_words=trace:,Home,NatHID,IOHIDEventService,natrium-system,natrium-apfs,smoke:,runtime:,F12" QCOMLOADER_XNU_UFS_ARGS
 #else
 						    ? " hv_wdt_pet=1 rd=md0 loader_return_after=540" QCOMLOADER_XNU_UFS_ARGS
 #endif
