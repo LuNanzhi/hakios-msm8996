@@ -58,6 +58,8 @@ jobs:
           if-no-files-found: error
       - name: Add read-only natrium System volume
         run: python3 phone/tools/natrium-system-overlay.py kernel
+      - name: Test F12 contact lifecycle on host
+        run: python3 phone/tools/natrium-touch-test.py
       - name: Build the minimal APFS root
         run: |
           NATRIUM_SMOKE=1 NATRIUM_XNU_UFS=1 XNU_CLANG_DIR=/usr/lib/llvm-20/bin bash kernel/tools/qemu-root.sh "$RUNNER_TEMP/natrium-root.img"

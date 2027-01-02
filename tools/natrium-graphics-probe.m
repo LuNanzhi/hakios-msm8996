@@ -444,7 +444,7 @@ static int image_codec(int software)
 	return fileOK && bitmapOK;
 }
 
-/* One physical Home button only. No timer-generated key events. */
+/* One physical reader for Home and the ten F12 slots. */
 struct home_callbacks {
 	uint64_t version;
 	void (*notify)(void *, void *, void *, uint32_t, CFDictionaryRef);
@@ -452,7 +452,7 @@ struct home_callbacks {
 	CFTypeRef (*copy)(void *, void *, void *, CFStringRef);
 	void (*unused[3])(void);
 };
-struct home_state { CFDictionaryRef props; int opened; };
+struct home_state { CFDictionaryRef props; int opened; int screen; };
 static int trace_fd = -1;
 static void home_trace(uint32_t stage, uint32_t value)
 {
@@ -527,7 +527,7 @@ static Boolean home_set(void *a, void *b, void *c, CFStringRef key, CFTypeRef va
 	if (key && value && CFEqual(key, CFSTR("DeviceOpenedByEventSystem")) &&
 	    CFGetTypeID(value) == CFBooleanGetTypeID()) {
 		__atomic_store_n(&((struct home_state *)b)->opened, CFBooleanGetValue(value), __ATOMIC_RELEASE);
-		home_trace(6,CFBooleanGetValue(value));
+		home_trace(((struct home_state *)b)->screen ? 32 : 6,CFBooleanGetValue(value));
 		report("natrium home: opened=%d\n", CFBooleanGetValue(value));
 	}
 	return true;
@@ -543,6 +543,70 @@ static void *ready_service;
 static CFTypeRef (*make_key)(CFAllocatorRef,uint64_t,uint32_t,uint32_t,Boolean,uint32_t);
 static void (*mark_key)(CFTypeRef,uint32_t,CFIndex);
 static Boolean (*send_key)(void *,CFTypeRef);
+static struct home_state *screen_state;
+static void *screen_service;
+static CFTypeRef (*new_hand)(CFAllocatorRef,uint64_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,
+    double,double,double,double,double,double,Boolean,Boolean,uint32_t);
+static CFTypeRef (*new_finger)(CFAllocatorRef,uint64_t,uint32_t,uint32_t,uint32_t,
+    double,double,double,double,double,Boolean,Boolean,uint32_t);
+static void (*append_finger)(CFTypeRef,CFTypeRef,uint32_t);
+
+struct contact { double x,y; int down,edge,bottom,moved; };
+static void physical_touch(uint64_t time,uint32_t type,uint32_t slot,uint32_t x,uint32_t y)
+{
+	static struct contact slots[10];
+	static unsigned reports;
+	static int forwarding;
+	if (slot>=10 || x>65535 || y>65535 || type<1 || type>3) return;
+	struct contact *c=&slots[slot];
+	if ((type==1)==!!c->down) return;
+	int before=0;
+	for (unsigned i=0;i<10;i++) before+=slots[i].down;
+	c->x=x/65535.0;
+	c->y=y/65535.0;
+	c->down=type!=3;
+	struct home_state *state=__atomic_load_n(&screen_state,__ATOMIC_ACQUIRE);
+	int open=state && __atomic_load_n(&state->opened,__ATOMIC_ACQUIRE);
+	if (type==1) {
+		c->bottom=c->y>=778.0/812;
+		c->edge=c->bottom || c->y<=16.0/812 || c->x<=16.0/375 || c->x>=359.0/375;
+		c->moved=0;
+		if (!before) forwarding=open;
+	}
+	int first_move=type==2 && !c->moved;
+	if (type==2) c->moved=1;
+	int after=before+(type==1)-(type==3);
+	/* Never replay a contact that began before the service opened. */
+	if (!open) forwarding=0;
+	unsigned status=0;
+	if (forwarding) {
+		unsigned change=type==2 ? 4 : 3;
+		CFTypeRef hand=new_hand(NULL,time,3,0,0,change&~1u,0,c->x,c->y,0,0,0,0,after!=0,after!=0,0);
+		int complete=hand!=NULL;
+		if (hand) {
+			mark_key(hand,0xb0019,1);
+			mark_key(hand,4,1);
+			for (unsigned i=0;i<10;i++) {
+				const struct contact *p=&slots[i];
+				if (!p->down && i!=slot) continue;
+				unsigned mask=(i==slot ? change : 0) | (p->edge ? 0x800 : 0);
+				CFTypeRef finger=new_finger(NULL,time,i+1,i+2,mask,p->x,p->y,0,p->down,0,p->down,p->down,0);
+				if (!finger) { complete=0; break; }
+				mark_key(finger,0xb0019,1);
+				append_finger(hand,finger,0);
+				CFRelease(finger);
+			}
+			status=complete ? (send_key(screen_service,hand) ? 1 : 2) : 3;
+			CFRelease(hand);
+		} else status=3;
+		if (status>1) forwarding=0;
+	}
+	if (reports<96 && (type!=2 || first_move || status>1)) {
+		/* Phase, bottom origin, dispatch result, multiple contacts. No coordinates. */
+		home_trace(32,16u | type | (c->bottom?4:0) | (status<<5) | (before>1 || after>1 ? 8:0));
+		reports++;
+	}
+}
 static int register_home(void)
 {
 	void *io = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
@@ -563,29 +627,49 @@ static int register_home(void)
 		return 1;
 	}
 	static const struct home_callbacks callbacks = {2,home_notify,home_set,home_copy,{NULL,NULL,NULL}};
+	new_hand=dlsym(io,"IOHIDEventCreateDigitizerEvent");
+	new_finger=dlsym(io,"IOHIDEventCreateDigitizerFingerEvent");
+	append_finger=dlsym(io,"IOHIDEventAppendEvent");
+	mark_key=set;
+	send_key=send;
+	static struct home_state screen;
+	screen.screen=1;
+	screen.props=CFRetain((CFDictionaryRef)@{@"PrimaryUsagePage":@13,@"PrimaryUsage":@4,
+	    @"DeviceUsagePage":@13,@"DeviceUsage":@4,@"DisplayIntegrated":@YES,@"Built-In":@YES,
+	    @"DeviceUsagePairs":@[@{@"DeviceUsagePage":@13,@"DeviceUsage":@4}],
+	    @"Transport":@"I2C",@"Product":@"Natrium Touch",@"Manufacturer":@"HakiOS",
+	    @"VendorID":@0,@"ProductID":@1});
 	NSDictionary *props = @{@"PrimaryUsagePage":@12,@"PrimaryUsage":@1,@"DeviceUsagePage":@12,
 	    @"DeviceUsage":@1,@"DeviceUsagePairs":@[@{@"DeviceUsagePage":@12,@"DeviceUsage":@1}],
 	    @"Built-In":@YES,@"Product":@"Natrium Home",@"Manufacturer":@"HakiOS",
 	    @"Transport":@"I2C",@"VendorID":@0,@"ProductID":@0};
 	CFArrayRef (*services)(void *) = dlsym(io,"IOHIDEventSystemClientCopyServices");
 	void *service = NULL;
-	static struct home_state states[12];
+	static struct home_state states[2];
 	struct home_state *active = NULL;
-	for (int i=0; i<12 && !active; i++) {
+	for (int i=0; i<2 && !active; i++) {
 		int type = 4-(i%2);
-		if (i) sleep(i%2 ? 5 : 65);
+		if (i) sleep(60);
 		home_trace(4,type);
 		void *system = client(NULL,type,NULL);
 		if (!system) { home_trace(5,0); continue; }
 		dispatch_queue_t queue = dispatch_queue_create("natrium.home",NULL);
 		schedule(system,queue);
 		sleep(2);
+		if (!screen_service && new_hand && new_finger && append_finger) {
+			screen_service=create(system,screen.props,&callbacks,NULL,&screen);
+			home_trace(32,screen_service ? 3 : 2);
+			if (screen_service) {
+				CFRetain(system);
+				__atomic_store_n(&screen_state,&screen,__ATOMIC_RELEASE);
+			}
+		} else if (!screen_service) home_trace(32,4);
 		if (services && type==3) {
 			CFArrayRef list = services(system);
 			home_trace(19,list ? (uint32_t)CFArrayGetCount(list)+1 : 0);
 			if (list) CFRelease(list);
 		}
-		states[i].props = (CFDictionaryRef)props;
+		states[i].props = CFRetain((CFDictionaryRef)props);
 		errno=0;
 		service = create(system,(CFDictionaryRef)props,&callbacks,NULL,&states[i]);
 		if (!service) home_trace(20,errno);
@@ -602,8 +686,6 @@ static int register_home(void)
 	}
 	if (!active) { home_trace(8,0); return 1; }
 	make_key=key;
-	mark_key=set;
-	send_key=send;
 	ready_service=service;
 	__atomic_store_n(&ready_state,active,__ATOMIC_RELEASE);
 	return 0;
@@ -632,21 +714,26 @@ static int home_bridge(void)
 		ssize_t n = read(fd,&sample,sizeof(sample));
 		if (n<0 && errno==EINTR) continue;
 		if (n!=(ssize_t)sizeof(sample)) { home_trace(10,n<0 ? (uint32_t)errno : 0); break; }
-		if (sample.time < start || sample.button!=4 || (sample.type!=4 && sample.type!=5)) continue;
+		if (sample.time < start) continue;
+		if (sample.type>=1 && sample.type<=3) {
+			physical_touch(sample.time,sample.type,sample.button,sample.x,sample.y);
+			continue;
+		}
+		if (sample.button!=4 || (sample.type!=4 && sample.type!=5)) continue;
 		int down = sample.type==4;
 		home_trace(11,sample.type);
 		struct home_state *active = __atomic_load_n(&ready_state,__ATOMIC_ACQUIRE);
 		if (!active) { home_trace(22,sample.type); continue; }
 		if (held==down) continue;
-		if (!__atomic_load_n(&active->opened,__ATOMIC_ACQUIRE)) { home_trace(12,0); break; }
+		if (!__atomic_load_n(&active->opened,__ATOMIC_ACQUIRE)) { home_trace(12,0); continue; }
 		CFTypeRef event = make_key(NULL,sample.time,0x0c,0x40,down,0);
-		if (!event) { home_trace(13,0); break; }
+		if (!event) { home_trace(13,0); continue; }
 		mark_key(event,4,1);
 		Boolean ok = send_key(ready_service,event);
 		home_trace(14,(down?2:0)|(ok?1:0));
 		CFRelease(event);
 		report("natrium home: %s dispatch=%d\n",down?"down":"up",ok);
-		if (!ok) break;
+		if (!ok) continue;
 		held=down;
 	}
 	close(fd);
